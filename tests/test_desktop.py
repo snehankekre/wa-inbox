@@ -139,6 +139,30 @@ class Desktop(Inbox):
         r = subprocess.run(["node", "-e", code], env=self.env(), capture_output=True, text=True, timeout=15)
         self.assertIn("window with a code is open", r.stdout)
 
+    def close_the_code_window(self, *seen):
+        """Links as on Windows, with stand-ins for the browser. The first one shows these states and is then closed."""
+        chrome = os.path.join(self.tmp.name, "Google/Chrome/Application")
+        os.makedirs(chrome), open(os.path.join(chrome, "chrome.exe"), "w").close()
+        code = f"""Object.defineProperty(process, 'platform', {{ value: 'win32' }}); const fs = require('fs'), path = require('path');
+            const w = require({json.dumps(SEND.replace('send.js', 'web.js'))}), starts = [];
+            w.Page.start = async (app, args) => {{
+              const p = new w.Page(), states = starts.length ? ['ready'] : {json.dumps(list(seen))}; starts.push(args.join(' '));
+              p.cdp = async () => ({{}}); p.steady = async () => [];
+              p.js = async () => {{ if (states.length > 1 || states[0] === 'ready') return states.length > 1 ? states.shift() : 'ready'; if (states.length) return states.shift(); p.open = false; throw new Error('closed'); }};
+              return p; }};
+            w.whatsapp(() => {{}}, true).catch(e => e.message).then(async m => {{ await w.sleep(700);
+              console.log(JSON.stringify([m, fs.existsSync(path.join(w.HOME, 'linked')), starts.map(a => a.includes('-32000'))])); process.exit(0); }});"""
+        env = dict(self.env(), APPDATA=self.tmp.name, ProgramFiles=self.tmp.name)
+        r = subprocess.run(["node", "-e", code], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.stderr, "")
+        return json.loads(r.stdout)
+
+    def test_closing_the_window_after_scanning_keeps_the_link(self):
+        self.assertEqual(self.close_the_code_window("loading", "unlinked", "loading")[1:], [True, [False, True]])  # opened again, out of sight
+
+    def test_closing_the_window_before_scanning_does_not_link(self):
+        self.assertEqual(self.close_the_code_window("loading", "unlinked"), ["The window was closed before the code was scanned.", False, [False]])
+
     def test_one_copy_waits_for_the_browser_and_says_so(self):
         home = os.path.join(self.tmp.name, "Library/Application Support/wa-inbox")
         other = subprocess.Popen(["sleep", "30"])

@@ -12,6 +12,7 @@ const PROFILE = path.join(HOME, 'chrome'), LINKED = path.join(HOME, 'linked'), P
 const BROWSERS = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'];
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
+class Closed extends Error {} // the person closed the window after scanning the code
 class Unsure extends Error {} // it may or may not have been sent; never retry this by itself
 
 class Page {
@@ -104,7 +105,8 @@ function whatsapp(work, link = false) {
   if (linking) return Promise.reject(new Trouble('A browser window with a code is open and waiting. On the phone: WhatsApp > Settings > Linked devices > Link a device, and scan it. Ask again once the window has gone.'));
   linking = link;
   const turn = queue.then(() => session(work, link)).finally(() => { if (link) linking = false; });
-  queue = turn.catch(() => {});
+  // It is linked, so open the window again, out of sight, for the older messages to arrive
+  queue = turn.catch(e => { if (e instanceof Closed && WINDOWS) return session(() => {}, false, true).catch(() => {}); });
   return turn;
 }
 
@@ -159,7 +161,7 @@ async function openPage(link) {
   return Page.open(url);
 }
 
-async function session(work, link) {
+async function session(work, link, fresh = link) { // fresh: older messages are still arriving
   if (!link && !fs.existsSync(LINKED)) throw new Trouble('This needs WhatsApp Web, which isn\'t linked yet. Use set_up with the step "chrome".');
   clearInterval(closing);
   if (link && kept) { await kept.cdp('Browser.close').catch(() => {}); kept = null; await sleep(1500); }
@@ -168,18 +170,21 @@ async function session(work, link) {
   }
   if (kept) { await kept.cdp('Browser.close').catch(() => {}); kept = null; await sleep(1500); }
   const page = await openPage(link);
-  let ready = false;
+  let ready = false, shown = false, scanned = false;
   try {
     // the browser remembers that this window was out of sight, so put it back where the person can see the code
     if (link && WINDOWS) await moveTo(page, { left: 60, top: 40, width: 1000, height: 720 });
     if (link) await page.cdp('Page.bringToFront');
     for (const start = Date.now(); ; await sleep(500)) {
-      const now = await page.js(state).catch(() => 'loading'); // the page reloads while it links
+      const now = await page.js(state).catch(() => ''); // the page reloads while it links, and a closing one doesn't answer
       if (now === 'ready') break;
+      shown ||= now === 'unlinked';
+      if (now) scanned = shown && now === 'loading'; // the code is gone, so it was scanned
       if (now === 'unlinked' && !link && Date.now() - start > 15000) {
         fs.rmSync(LINKED, { force: true });
         throw new Trouble('WhatsApp signed the sending window out. Use set_up with the step "chrome".');
       }
+      if (!page.open && scanned) { fs.writeFileSync(LINKED, ''); throw new Closed(); }
       if (!page.open) throw new Trouble(link ? 'The window was closed before the code was scanned.' : 'The browser closed. Try again.');
       if (Date.now() - start > (link ? 300000 : 100000)) throw new Trouble(link ? 'Nobody scanned the code in time.' : "WhatsApp Web didn't finish loading. Nothing was sent.");
     }
@@ -191,7 +196,7 @@ async function session(work, link) {
     if (WINDOWS && ready) {
       if (link) await moveTo(page, { left: -32000, top: -32000 }).catch(() => {});
       kept = page;
-      if (link) rest(3 * IDLE, 180000); else rest(); // a new link is still receiving older messages, and closing it would end that
+      if (fresh) rest(3 * IDLE, 180000); else rest(); // a new link is still receiving older messages, and closing it would end that
     } else await page.cdp('Browser.close').catch(() => {});
   }
 }
