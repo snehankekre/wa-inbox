@@ -1,0 +1,264 @@
+// WhatsApp Web in a Chrome window with a separate profile, over the DevTools protocol. The Claude app's version of the
+// Chrome half of bin/wa-send. If WhatsApp Web changes, both need the same fix.
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Trouble } = require('./read.js');
+
+const HOME = path.join(os.homedir(), 'Library/Application Support/wa-inbox');
+const PROFILE = path.join(HOME, 'chrome'), LINKED = path.join(HOME, 'linked'), PORT = path.join(PROFILE, 'DevToolsActivePort');
+const BROWSERS = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'];
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+
+class Unsure extends Error {} // it may or may not have been sent; never retry this by itself
+
+class Page {
+  static async open(url) {
+    const p = new Page();
+    p.n = 0; p.waiting = new Map(); p.events = [];
+    p.ws = new WebSocket(url);
+    await new Promise((ok, no) => { p.ws.onopen = ok; p.ws.onerror = () => no(new Error('Chrome refused the connection')); });
+    p.ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id) { p.waiting.get(m.id)?.(m); p.waiting.delete(m.id); } else p.events.push(m); };
+    p.ws.onclose = () => { for (const done of p.waiting.values()) done({ error: { message: 'Chrome closed the connection' } }); p.waiting.clear(); };
+    return p;
+  }
+
+  async cdp(method, params = {}) {
+    const m = await new Promise(done => {
+      const id = ++this.n;
+      const timer = setTimeout(() => { this.waiting.delete(id); done({ error: { message: 'no answer from Chrome' } }); }, 120000);
+      this.waiting.set(id, r => { clearTimeout(timer); done(r); });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+    if (m.error) throw new Error(`${method}: ${m.error.message}`);
+    return m.result;
+  }
+
+  // fn runs inside the WhatsApp page, so it can use only its argument
+  async js(fn, arg = null) {
+    const r = await this.cdp('Runtime.evaluate', { expression: `(${fn})(${JSON.stringify(arg)})`, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (r.exceptionDetails) throw new Error((r.exceptionDetails.exception?.description || r.exceptionDetails.text).split('\n')[0]);
+    return r.result.value;
+  }
+
+  async until(fn, arg, seconds, what) {
+    for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(250)) { const got = await this.js(fn, arg); if (got) return got; }
+    throw new Trouble(`Gave up waiting for ${what}. Nothing was sent.`);
+  }
+
+  // Names load after WhatsApp Web says it is ready. Until they stop changing, a name can be missing, or look like it
+  // belongs to one person when two have it.
+  async steady(fn, arg) {
+    let last, since = Date.now();
+    for (const end = Date.now() + 60000; Date.now() < end; await sleep(500)) {
+      const now = await this.js(fn, arg), seen = JSON.stringify(now);
+      if (seen !== last) { last = seen; since = Date.now(); } else if (now?.length && Date.now() - since > 3000) return now;
+    }
+    throw new Trouble('Names are still loading in WhatsApp Web. Nothing was sent. Try again in a minute.');
+  }
+}
+
+async function pageUrl() {
+  try {
+    const port = fs.readFileSync(PORT, 'utf8').split('\n')[0];
+    const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) })).json();
+    return pages.find(t => t.type === 'page' && t.url.startsWith('https://web.whatsapp.com'))?.webSocketDebuggerUrl;
+  } catch { return undefined; }
+}
+
+function state() {
+  try {
+    const S = require('WAWebSocketModel').Socket, m = require('WAWebStreamModel').Stream;
+    if (S.state === 'CONNECTED' && S.hasSynced && m.mode === 'MAIN') return 'ready';
+  } catch { /* still loading */ }
+  return location.pathname.startsWith('/login') || document.querySelector('canvas') ? 'unlinked' : 'loading';
+}
+
+let queue = Promise.resolve();
+// Run work(page) with WhatsApp Web connected and its names loaded. One at a time. Chrome is closed at the end.
+function whatsapp(work, link = false) {
+  const turn = queue.then(() => session(work, link));
+  queue = turn.catch(() => {});
+  return turn;
+}
+
+async function session(work, link) {
+  if (!link && !fs.existsSync(LINKED)) throw new Trouble('This needs WhatsApp Web, which isn\'t linked yet. Use set_up with the step "chrome".');
+  const app = BROWSERS.flatMap(b => [`/Applications/${b}.app`, path.join(os.homedir(), `Applications/${b}.app`)]).find(p => fs.existsSync(p));
+  if (!app) throw new Trouble('This needs Google Chrome. Install it from google.com/chrome and try again.');
+  if (await pageUrl()) throw new Trouble('Another WhatsApp send is still running. Try again in a few seconds.');
+  fs.mkdirSync(path.join(PROFILE, 'Default'), { recursive: true, mode: 0o700 });
+  const prefs = path.join(PROFILE, 'Default/Preferences'); // attaching a file finds WhatsApp's buttons by their English names
+  if (!fs.existsSync(prefs)) fs.writeFileSync(prefs, JSON.stringify({ intl: { accept_languages: 'en-US,en', selected_languages: 'en-US,en' } }));
+  fs.rmSync(PORT, { force: true });
+  spawnSync('/usr/bin/open', [link ? '-na' : '-gna', app, '--args', `--user-data-dir=${PROFILE}`, '--remote-debugging-port=0', '--no-first-run',
+    '--no-default-browser-check', '--disable-backgrounding-occluded-windows', 'https://web.whatsapp.com']);
+  let url;
+  for (const end = Date.now() + 40000; !(url = await pageUrl()); await sleep(500)) if (Date.now() > end) throw new Trouble("Chrome didn't open WhatsApp Web. Check your internet connection and try again.");
+  const page = await Page.open(url);
+  try {
+    if (link) await page.cdp('Page.bringToFront');
+    for (const start = Date.now(); ; await sleep(500)) {
+      const now = await page.js(state).catch(() => 'loading'); // the page reloads while it links
+      if (now === 'ready') break;
+      if (now === 'unlinked' && !link && Date.now() - start > 15000) {
+        fs.rmSync(LINKED, { force: true });
+        throw new Trouble('WhatsApp signed the sending window out. Use set_up with the step "chrome".');
+      }
+      if (Date.now() - start > 100000) throw new Trouble(link ? 'Nobody scanned the code in time.' : "WhatsApp Web didn't finish loading. Nothing was sent.");
+    }
+    fs.writeFileSync(LINKED, '');
+    await page.steady(() => require('WAWebCollections').Chat.getModelsArray().map(c => c.id._serialized + c.formattedTitle).sort());
+    return await work(page);
+  } finally {
+    await page.cdp('Browser.close').catch(() => {});
+  }
+}
+
+const find = (page, want, pick) => page.js(() => {
+  const C = require('WAWebCollections');
+  return C.Chat.getModelsArray().map(c => {
+    const k = C.Contact.get(c.id), p = k && (k.phoneNumber?._serialized || k.phoneNumber);
+    return { id: c.id._serialized, name: c.formattedTitle || '', phone: String(p || (c.id.server === 'c.us' ? c.id.user : '')).split('@')[0], group: c.id.server === 'g.us' };
+  });
+}).then(chats => pick(chats, want));
+
+// "@Ann hi" -> ["@1555 hi", ["1555@c.us"]]. people is [[name, id]]. The longest name wins; a name two people share is refused.
+function tag(text, people) {
+  const names = new Map(), ids = [];
+  for (const [name, id] of people) { const n = name.trim().toLowerCase(); if (n.length > 1) names.set(n, (names.get(n) || new Set()).add(id)); }
+  const longest = [...names.keys()].sort((a, b) => b.length - a.length);
+  let out = '';
+  for (let i = 0; i < text.length;) {
+    if (text[i] !== '@' || (i && !/[\s(]/.test(text[i - 1]))) { out += text[i++]; continue; }
+    const rest = text.slice(i + 1), low = rest.toLowerCase();
+    const name = longest.find(n => low.startsWith(n) && !/^[\p{L}\p{N}]/u.test(low.slice(n.length)));
+    if (name) {
+      if (names.get(name).size > 1) throw new Trouble(`Two people here are called '${name}'. Use the full name after the @.`);
+      const [id] = names.get(name);
+      ids.push(id); out += '@' + id.split('@')[0]; i += 1 + name.length;
+    } else {
+      const word = /^\p{L}[\p{L}\p{N}_]*/u.exec(rest);
+      if (word) throw new Trouble(`Nobody in this group is called '${word[0]}', so the tag wouldn't work. Fix the name or drop the @.`);
+      out += text[i++];
+    }
+  }
+  return [out, ids];
+}
+
+async function tagged(page, chat, text) {
+  if (!chat.group || !text.includes('@')) return [text, []];
+  return tag(text, await page.steady(id => {
+    const C = require('WAWebCollections'), me = require('WAWebContactCollection').ContactCollection.getMeContact();
+    const mine = [me.id, me.phoneNumber].map(x => x?._serialized || x);
+    return (C.Chat.get(id).groupMetadata?.participants?.getModelsArray?.() || []).flatMap(p => {
+      const k = C.Contact.get(p.id);
+      return mine.includes(p.id._serialized) ? [] : [k?.name, k?.pushname, k?.formattedName].filter(Boolean).map(n => [n, p.id._serialized]);
+    });
+  }, chat.id));
+}
+
+// A fresh window knows only the last message of each chat. Load a day of this one, for the duplicate check and for edits.
+const loadDay = (page, chat) => page.js(async id => {
+  const c = require('WAWebCollections').Chat.get(id), load = require('WAWebChatLoadMessages').loadEarlierMsgs;
+  for (let i = 0; i < 20; i++) {
+    const first = c.msgs.getModelsArray()[0];
+    if (first && first.t < Date.now() / 1000 - 86400) return;
+    if (!((await load({ chat: c })) || []).length) return;
+  }
+}, chat.id);
+
+// Send one message or file, and wait for the tick that says WhatsApp has it.
+async function deliver(page, { chat, text, file }, unsure) {
+  const [body, tags] = file ? [text, []] : await tagged(page, chat, text);
+  await loadDay(page, chat);
+  const a = { id: chat.id, start: Date.now() / 1000 - 5, text: body, tags, name: path.basename(file || ''), kind: /\.(jpe?g|png)$/i.test(file || '') ? 'image' : file ? 'document' : 'chat' };
+  const problem = await page.js(a => {
+    const day = require('WAWebCollections').Chat.get(a.id).msgs.getModelsArray().filter(m => m.id.fromMe && m.t > Date.now() / 1000 - 86400);
+    if (day.some(m => m.ack < 1)) return 'an earlier message there still has no tick';
+    const same = a.kind === 'document' ? day.some(m => m.type === 'document' && m.filename === a.name) : a.text && day.some(m => m.type === a.kind && (m.caption || m.body || '').trim() === a.text);
+    return same ? 'the same message went there in the last 24 hours' : '';
+  }, a);
+  if (problem) throw new Trouble(`Not sent to ${chat.name}: ${problem}.`);
+  a.before = await page.js(a => require('WAWebCollections').Chat.get(a.id).msgs.getModelsArray().map(m => m.id.id), a);
+  try {
+    if (file) await attach(page, a, file);
+    else await page.js(async a => {
+      const C = require('WAWebCollections'), l = a.tags.map(j => C.Contact.get(j).id);
+      await require('WAWebSendTextMsgChatAction').sendTextMsgToChat(C.Chat.get(a.id), a.text, l.length ? { mentionedJidList: l } : {});
+    }, a);
+    for (const end = Date.now() + (file ? 120000 : 20000); Date.now() < end; await sleep(500)) {
+      if (await page.js(a => require('WAWebCollections').Chat.get(a.id).msgs.getModelsArray().some(m => m.id.fromMe && !a.before.includes(m.id.id) && m.t >= a.start && m.type === a.kind && m.ack >= 1), a)) return;
+    }
+  } catch (e) {
+    if (e instanceof Trouble) throw e;
+    unsure(chat);
+    throw new Unsure(`Something broke while sending to ${chat.name} (${e.message}). Look at the chat before trying again.`);
+  }
+  unsure(chat);
+  throw new Unsure(`WhatsApp hasn't confirmed the message to ${chat.name}. It may still arrive. Look at the chat before trying again.`);
+}
+
+// Files go through WhatsApp's Attach menu, the same way a person sends them.
+async function attach(page, a, file) {
+  const item = `() => [...document.querySelectorAll('[role=menuitem]')].find(e => ${a.kind === 'image' ? '/^Photos (&|and) videos$/i' : '/^Document$/i'}.test(e.getAttribute('aria-label') || ''))`;
+  const caption = "() => [...document.querySelectorAll('[contenteditable=true]')].find(e => /caption/i.test(e.getAttribute('aria-label') || e.getAttribute('aria-placeholder') || ''))";
+  const button = "() => [...document.querySelectorAll('[role=button], button')].find(b => /^Send( \\d+ selected)?$/.test(b.getAttribute('aria-label') || ''))";
+  const menu = "() => [...document.querySelectorAll('footer button')].find(b => b.getAttribute('aria-label') === 'Attach')";
+  const isOpen = id => require('WAWebCollections').Chat.getActive()?.id._serialized === id;
+  if ((await page.js(() => document.visibilityState)) !== 'visible') throw new Trouble('Files can only be sent while the Mac is awake and unlocked. Nothing was sent.');
+  // WhatsApp reuses a preview that is still open or closing, and then sends the earlier file a second time
+  await page.until(`() => !(${caption})()`, null, 10, 'an earlier file preview to close');
+  await page.cdp('Page.enable');
+  await page.cdp('Page.setInterceptFileChooserDialog', { enabled: true });
+  await page.js(async id => { await require('WAWebCmd').Cmd.openChatBottom({ chat: require('WAWebCollections').Chat.get(id) }); }, a.id);
+  await page.until(isOpen, a.id, 10, 'the chat to open');
+  await page.until(`() => !!(${menu})()`, null, 10, 'the Attach button');
+  await page.js(`() => (${menu})().click()`);
+  await page.until(`() => !!(${item})()`, null, 5, 'the Attach menu');
+  page.events.length = 0;
+  await page.js(`() => (${item})().click()`);
+  let chooser;
+  for (const end = Date.now() + 10000; !(chooser = page.events.find(e => e.method === 'Page.fileChooserOpened')); await sleep(200)) if (Date.now() > end) throw new Trouble("WhatsApp didn't ask for the file. Nothing was sent.");
+  await page.cdp('DOM.setFileInputFiles', { files: [file], backendNodeId: chooser.params.backendNodeId });
+  await page.until(`() => !!(${caption})()`, null, 30, 'the file preview');
+  if (a.text) { await page.js(`() => (${caption})().focus()`); await page.cdp('Input.insertText', { text: a.text }); }
+  await page.until(`() => !!(${button})()`, null, 5, 'the Send button');
+  const [label, words] = await page.js(`() => [(${button})().getAttribute('aria-label'), (${caption})().innerText]`);
+  const plain = s => s.split(/\s+/).filter(Boolean).join(' ');
+  if (!['Send', 'Send 1 selected'].includes(label) || plain(words) !== plain(a.text)) throw new Trouble("The file preview didn't show just this file and caption. Nothing was sent.");
+  if (!(await page.js(isOpen, a.id))) throw new Trouble('The wrong chat was open. Nothing was sent.');
+  await page.js(`() => (${button})().click()`);
+  await page.until(`() => !(${caption})()`, null, 10, 'the preview to close').catch(() => {}); // it is sent by now, and the tick decides
+}
+
+async function edit(page, chat, old, text) {
+  const [body, tags] = await tagged(page, chat, text);
+  await loadDay(page, chat);
+  const r = await page.js(async a => {
+    const C = require('WAWebCollections'), Cap = require('WAWebMsgActionCapability'), words = m => (m.type === 'chat' ? m.body || '' : m.caption || '');
+    const m = C.Chat.get(a.id).msgs.getModelsArray().filter(m => m.id.fromMe && words(m).startsWith(a.old)).pop();
+    if (!m) return { problem: 'none of your messages there starts with that' };
+    if (!(m.type === 'chat' ? Cap.canEditText(m) : Cap.canEditCaption(m))) return { problem: 'WhatsApp no longer allows editing it (about 15 minutes after sending)' };
+    const was = words(m), l = a.tags.map(j => C.Contact.get(j).id);
+    await require('WAWebSendMessageEditAction').sendMessageEdit(m, a.text, l.length ? { mentionedJidList: l } : {});
+    for (let i = 0; i < 40; i++) { if (words(m) === a.text && m.latestEditMsgKey) return { was }; await new Promise(r => setTimeout(r, 500)); }
+    return { was, slow: true };
+  }, { id: chat.id, old, text: body, tags });
+  if (r.problem) throw new Trouble(`Not edited: ${r.problem}.`);
+  if (r.slow) throw new Unsure(`WhatsApp hasn't confirmed the edit in ${chat.name}. Look at the chat before trying again.`);
+  return `Edited in ${chat.name}. It said: ${r.was}`;
+}
+
+async function about(page, text) {
+  const now = await page.js(async t => {
+    await require('WAWebTextStatusAction').setMyTextStatus({ text: t, emoji: null, duration: -1 });
+    const me = require('WAWebContactCollection').ContactCollection.getMeContact().id;
+    return (await require('WAWebContactTextStatusBridge').getTextStatus(me, 0)).text;
+  }, text);
+  if (now !== text) throw new Unsure(`Your About now reads "${now}", which isn't what was asked for.`);
+  return 'Your About line is changed.';
+}
+
+module.exports = { HOME, Unsure, sleep, whatsapp, find, tag, tagged, deliver, edit, about };

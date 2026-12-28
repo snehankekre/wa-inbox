@@ -1,14 +1,19 @@
 """Talks to the desktop extension the way the Claude app does. Needs node. python3 tests/test_desktop.py"""
-import json, os, shutil, subprocess, sys, unittest
+import json, os, plistlib, shutil, struct, subprocess, sys, tempfile, time, unittest
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 from test_wa_inbox import Inbox
 
-INDEX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "desktop", "index.js")
+INDEX, SEND = (os.path.join(HERE, "..", "desktop", f) for f in ("index.js", "send.js"))
 
 
 @unittest.skipUnless(shutil.which("node"), "node isn't installed")
 class Desktop(Inbox):
+    """Inbox's tests run again here, against desktop/read.js."""
+    command = ["node", os.path.join(HERE, "read.js")]
+    test_watch_reports_new_messages_for_me = test_watch_carries_on_after_a_restart = None  # Claude Code only
+
     def ask(self, *requests):
         lines = [json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) for i, (m, p) in enumerate(requests)]
         lines.insert(0, json.dumps(dict(jsonrpc="2.0", method="notifications/initialized")))
@@ -42,6 +47,84 @@ class Desktop(Inbox):
         failed, text = self.tool("read_chat", chat="--mine")
         self.assertTrue(failed)
         self.assertIn("No chat matches '--mine'", text)
+
+    def js(self, code):
+        r = subprocess.run(["node", "-e", f"const s = require({json.dumps(SEND)}), w = require({json.dumps(SEND.replace('send.js', 'web.js'))}); const t = f => {{ try {{ return f() }} catch (e) {{ return 'no: ' + e.message }} }}; console.log(JSON.stringify({code}))"],
+                           env=dict(self.env(), HOME=self.tmp.name), capture_output=True, text=True)
+        self.assertEqual(r.stderr, "")
+        return json.loads(r.stdout)
+
+    def test_tags(self):
+        team = '[["Ann","11@lid"],["Ann Lee","11@lid"],["Sam","22@lid"],["Sam","33@lid"],["Zoë","44@lid"]]'
+        self.assertEqual(self.js(f'w.tag("@Ann Lee and (@zoë) hi, a@ann.com @ 5", {team})'), ["@11 and (@44) hi, a@ann.com @ 5", ["11@lid", "44@lid"]])
+        for text in ("@Sam hi", "@Anna hi", "@bob"):
+            self.assertTrue(self.js(f't(() => w.tag("{text}", {team}))').startswith("no: "), text)
+
+    def test_sending_needs_the_full_name(self):
+        chats = '[{"name":"Ann Lee","phone":"15550000002"},{"name":"Ann","phone":"1"},{"name":"Bob","phone":"2"},{"name":"Bob","phone":"3"}]'
+        self.assertEqual(self.js(f's.pick({chats}, "ann").phone + s.pick({chats}, "+1 555 000 0002").name'), "1Ann Lee")
+        for want in ("An", "Bob", "+1 555 000 0009"):
+            self.assertTrue(self.js(f't(() => s.pick({chats}, "{want}"))').startswith("no: "), want)
+
+    def test_times(self):
+        for text in ("2020-01-01 08:00", "2027-02-30 08:00", "tomorrow", "2099-01-01 08:00"):
+            self.assertTrue(self.js(f't(() => s.due("{text}"))').startswith("no: "), text)
+
+
+def contents(path, missing=""):
+    if not os.path.exists(path):
+        return missing
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+class Shortcut(unittest.TestCase):
+    def test_the_signature_is_not_about_to_end(self):
+        with open(os.path.join(HERE, "..", "shortcut", "wa-inbox send.shortcut"), "rb") as f:
+            data = f.read()
+        size = struct.unpack("<I", data[8:12])[0]
+        cert = plistlib.loads(data[12:12 + size])["SigningCertificateChain"][0]
+        r = subprocess.run(["openssl", "x509", "-inform", "der", "-noout", "-checkend", str(60 * 86400)], input=cert, capture_output=True)
+        self.assertEqual(r.returncode, 0, "run shortcut/build.js on a Mac signed in to iCloud")
+
+
+class Scheduled(unittest.TestCase):
+    """The script launchd runs, with stand-ins for the commands it calls."""
+
+    def run_job(self, late, shortcut="exit 0", state="waiting"):
+        code = contents(SEND)
+        script = code[code.index("const RUN = `") + 13:code.index("`;\n\nfunction schedule")].replace("${SHORTCUT}", "wa-inbox send")
+        with tempfile.TemporaryDirectory() as home:
+            folder, tools = os.path.join(home, "Library/Application Support/wa-inbox/scheduled/abc123"), os.path.join(home, "tools")
+            os.makedirs(folder), os.makedirs(tools)
+            for name, body in (("shortcuts", f'echo "$@" >> "$HOME/log"; {shortcut}'), ("osascript", 'for a; do :; done; echo "say: $a" >> "$HOME/log"'), ("open", ":"), ("launchctl", ":")):
+                with open(os.path.join(tools, name), "w") as f:
+                    f.write("#!/bin/sh\n" + body + "\n")
+                os.chmod(os.path.join(tools, name), 0o755)
+            with open(os.path.join(folder, "job.json"), "w") as f:
+                json.dump(dict(state=state, chat=dict(name="Ann"), text="hi"), f)
+            with open(os.path.join(folder, "run.sh"), "w") as f:
+                f.write(script)
+            for _ in range(2):  # launchd may start it twice
+                if os.path.exists(folder):
+                    subprocess.run(["/bin/sh", os.path.join(folder, "run.sh"), "abc123", str(int(time.time() - late))], env=dict(HOME=home, PATH=tools + ":/usr/bin:/bin"), check=True, capture_output=True)
+            log = contents(os.path.join(home, "log"))
+            left = json.loads(contents(os.path.join(folder, "job.json"), "{}")).get("state")
+            return log.count("run wa-inbox send"), left, log
+
+    def test_sends_once_when_due(self):
+        self.assertEqual(self.run_job(5)[:2], (1, None))
+
+    def test_waits_until_due(self):
+        self.assertEqual(self.run_job(-600)[:2], (0, "waiting"))
+
+    def test_drops_a_stale_message(self):
+        sent, left, log = self.run_job(5400)
+        self.assertEqual((sent, "not sent" in left, "say: Scheduled message for Ann: not sent" in log), (0, True, True))
+
+    def test_never_tries_again_after_an_error(self):
+        sent, left, _ = self.run_job(5, shortcut="exit 1")
+        self.assertEqual((sent, "error" in left), (1, True))
 
 
 del Inbox

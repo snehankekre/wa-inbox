@@ -11,10 +11,10 @@ say so.
 > watch WhatsApp while I work
 ```
 
-It works in the Claude desktop app and in Claude Code. Both use the same two Python scripts,
-which have no dependencies. `wa-inbox` reads the database WhatsApp for Mac keeps on disk,
-and has no way to send. `wa-send` sends texts through the Mac app and everything else
-through WhatsApp Web.
+It works in the Claude desktop app and in Claude Code. It reads the database WhatsApp for
+Mac keeps on disk, and sends texts through the Mac app and everything else through WhatsApp
+Web. The Claude app version uses only what is already on a Mac. The Claude Code version is
+two Python scripts with no dependencies.
 
 ## Install
 
@@ -24,9 +24,11 @@ linked to your phone.
 **In the Claude app:**
 
 1. Download [wa-inbox.mcpb](https://github.com/snehankekre/wa-inbox/releases/latest/download/wa-inbox.mcpb)
-   and double-click it.
+   and double-click it in your Downloads folder. Claude opens and shows it. There is nothing
+   to unpack or upload to a chat.
 2. Click Install.
-3. Start a new chat and ask who is waiting on you on WhatsApp.
+3. Start a new chat and ask who is waiting on you on WhatsApp. When macOS asks whether
+   Claude can access data from other apps, allow it.
 
 If your company manages Claude, an admin may have to allow extensions. The app doesn't
 update this one by itself, so download it again for a new version.
@@ -37,10 +39,9 @@ update this one by itself, so download it again for a new version.
 claude plugin install wa-inbox --marketplace snehankekre/wa-inbox
 ```
 
-macOS guards WhatsApp's folder. It may ask whether Claude can access data from other apps,
-and you should allow it. If the first try fails, the message names the app to turn on under
-System Settings > Privacy & Security > Full Disk Access. If macOS offers to install the
-command line developer tools, accept, because Python comes with them.
+macOS guards WhatsApp's folder. If the first try fails, the message names the app to turn on
+under System Settings > Privacy & Security > Full Disk Access. In Claude Code, macOS may also
+offer to install the command line developer tools. Accept, because Python comes with them.
 
 To send texts, ask Claude to set up sending. It opens a shortcut called "wa-inbox send" for
 you to add, and macOS asks for permission on the first send. Choose Always Allow.
@@ -59,8 +60,8 @@ and you scan a code with your phone, which adds one linked device to your accoun
 | A watch | Reports new messages for you until the session ends. Claude Code only |
 | Sending | One message, photo, or document to one chat. `@Name` tags people in a group |
 | Editing | Changes a message within about 15 minutes of sending it, which is WhatsApp's limit |
-| Scheduling | Sends at a set time, if the Mac is on and awake. A message more than an hour late is dropped, and you get a notification |
-| Your About line | Changes it now or at a set time, and clears its emoji and expiry |
+| Scheduling | Sends at a set time, if the Mac is on and awake. A message more than an hour late is dropped, and you get a notification. The Claude app can schedule only texts to one person |
+| Your About line | Changes it, and clears its emoji and expiry |
 | Hiding a chat | Keeps it out of every answer |
 
 Claude sends when you tell it to. The Claude app also asks before it uses a tool, and you
@@ -71,27 +72,27 @@ The next time you send something, choose the option not to ask again.
 
 ## Privacy
 
-- **What Claude reads goes to Anthropic.** The scripts run on your Mac, but the messages
+- **What Claude reads goes to Anthropic.** The tools run on your Mac, but the messages
   Claude reads become part of your conversation with it, under
   [Anthropic's privacy terms](https://www.anthropic.com/legal/privacy). The people in your
   chats haven't agreed to that. Hide the chats that should stay out, and check your
   employer's rules before you use it on work chats.
-- **No copy of your messages is kept.** `wa-inbox` opens the database read-only each time.
+- **No copy of your messages is kept.** It opens the database read-only each time.
   A scheduled message is stored in `~/Library/Application Support/wa-inbox` until it goes.
 - **Messages can try to steer Claude.** Anyone who has your number can write one. The
   instructions tell Claude to treat messages as data, and the prompt before each send is
   there in case that fails. Turning the prompt off removes that second check.
-- **Sending through Chrome opens a debugging port.** While such a command runs, other
+- **Sending through Chrome opens a debugging port.** While such a send runs, other
   programs on your Mac could control the WhatsApp Web window through it. Chrome closes when
-  the command ends. Texts sent through the Mac app don't use it.
+  it is done. Texts sent through the Mac app don't use it.
 - **The shortcut works for other programs too.** Once you choose Always Allow, anything on
   your Mac that can run shortcuts can send a WhatsApp text with it. Delete it in the
   Shortcuts app if you stop using this.
 
 ## Limits
 
-- WhatsApp has no public API for a personal account. Both scripts depend on how the Mac
-  app stores data and how WhatsApp Web is built, and an update can break either one.
+- WhatsApp has no public API for a personal account. This depends on how the Mac
+  app stores data and how WhatsApp Web is built, and an update can break either part.
 - Shortcuts says the send action "won't be supported in future versions". If Apple removes
   it, texts can go through Chrome as well.
 - It reads the text and captions of messages. Photos and voice notes show up as `[photo]`
@@ -100,7 +101,7 @@ The next time you send something, choose the option not to ask again.
   as waiting.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.3.0 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
+- I tested version 0.4.1 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
 - This project has no connection to WhatsApp or Meta.
 
 I wrote up the database it reads in

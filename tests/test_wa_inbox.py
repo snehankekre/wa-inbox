@@ -10,6 +10,8 @@ def reply_to(stanza):
 
 
 class Inbox(unittest.TestCase):
+    command = [sys.executable, BIN]
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -45,7 +47,7 @@ class Inbox(unittest.TestCase):
         return dict(os.environ, WA_INBOX_SRC=self.tmp.name, WA_INBOX_HIDDEN=os.path.join(self.tmp.name, "conf", "hidden"))
 
     def run_it(self, *args, fails=False):
-        r = subprocess.run([sys.executable, BIN, *args], env=self.env(), capture_output=True, text=True)
+        r = subprocess.run([*self.command, *args], env=self.env(), capture_output=True, text=True)
         self.assertEqual(r.returncode != 0, fails, r.stderr)
         return r.stdout + r.stderr
 
@@ -136,7 +138,7 @@ class Inbox(unittest.TestCase):
 
     def test_says_what_to_do_when_whatsapp_is_missing(self):
         env = dict(self.env(), WA_INBOX_SRC=os.path.join(self.tmp.name, "nope"))
-        r = subprocess.run([sys.executable, BIN, "check"], env=env, capture_output=True, text=True)
+        r = subprocess.run([*self.command, "check"], env=env, capture_output=True, text=True)
         self.assertEqual((r.returncode, "isn't installed" in r.stderr), (1, True))
 
 

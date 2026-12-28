@@ -40,33 +40,10 @@ def has_shortcut():
 
 
 def add_shortcut():
-    """macOS lets only a person add a shortcut, so this builds one and opens it."""
-    ids = {k: str(uuid.uuid4()).upper() for k in ("input", "to", "text", "phone", "send")}
-    out = lambda k, name: {"OutputUUID": ids[k], "Type": "ActionOutput", "OutputName": name}
-    value = lambda k, name: {"Value": out(k, name), "WFSerializationType": "WFTextTokenAttachment"}
-    words = lambda k, name: {"Value": {"string": "\ufffc", "attachmentsByRange": {"{0, 1}": out(k, name)}}, "WFSerializationType": "WFTextTokenString"}
-    step = lambda action, k, **p: {"WFWorkflowActionIdentifier": "is.workflow.actions." + action, "WFWorkflowActionParameters": dict(p, UUID=ids[k])}
-    flow = {
-        "WFWorkflowClientVersion": "2700", "WFWorkflowMinimumClientVersion": 900, "WFWorkflowMinimumClientVersionString": "900",
-        "WFWorkflowIcon": {"WFWorkflowIconStartColor": 4292093695, "WFWorkflowIconGlyphNumber": 59511}, "WFWorkflowImportQuestions": [],
-        "WFWorkflowTypes": [], "WFWorkflowHasShortcutInputVariables": True, "WFWorkflowOutputContentItemClasses": [],
-        "WFWorkflowInputContentItemClasses": ["WFDictionaryContentItem", "WFStringContentItem", "WFGenericFileContentItem"],
-        "WFWorkflowActions": [
-            step("detect.dictionary", "input", WFInput={"Value": {"Type": "ExtensionInput"}, "WFSerializationType": "WFTextTokenAttachment"}),
-            step("getvalueforkey", "to", WFDictionaryKey="to", WFInput=value("input", "Dictionary")),
-            step("getvalueforkey", "text", WFDictionaryKey="text", WFInput=value("input", "Dictionary")),
-            step("phonenumber", "phone", WFPhoneNumber=words("to", "Dictionary Value")),  # the send step fails on a number given as plain text
-            step("sendmessage", "send", WFSendMessageActionRecipients=value("phone", "Phone Number"), WFSendMessageContent=words("text", "Dictionary Value"),
-                 ShowWhenRun=False, IntentAppDefinition={"BundleIdentifier": "net.whatsapp.WhatsApp", "Name": "WhatsApp", "TeamIdentifier": "57T9237FN3"})]}
-    os.makedirs(HOME, mode=0o700, exist_ok=True)
-    raw, signed = os.path.join(HOME, "unsigned.shortcut"), os.path.join(HOME, SHORTCUT + ".shortcut")
-    with open(raw, "wb") as f:
-        plistlib.dump(flow, f)
-    r = subprocess.run(["shortcuts", "sign", "--mode", "anyone", "--input", raw, "--output", signed], capture_output=True, text=True)
-    os.remove(raw)
-    if r.returncode:
-        raise Trouble(f"macOS couldn't prepare the shortcut: {r.stderr.strip()[-200:]}")
-    subprocess.run(["open", signed], check=True)
+    """macOS lets only a person add a shortcut, so this opens it. shortcut/build.js made the file."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if subprocess.run(["open", os.path.join(root, "shortcut", SHORTCUT + ".shortcut")]).returncode:
+        raise Trouble("macOS couldn't open the shortcut. Check that Apple's Shortcuts app is on this Mac.")
 
 
 def app_chat(want):
