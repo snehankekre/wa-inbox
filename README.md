@@ -142,7 +142,7 @@ The next time you send something, choose the option not to ask again.
   shows as waiting, even if you still owe them something. It can't add reactions.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.9.1 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
+- I tested version 0.9.2 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
   2026.
 - This project has no connection to WhatsApp or Meta.
 

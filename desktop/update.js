@@ -46,7 +46,8 @@ async function update() {
   const file = path.join(os.homedir(), 'Downloads', `wa-inbox-${found.version}.mcpb`);
   fs.writeFileSync(file, data);
   // Windows doesn't know what an .mcpb file is, but Claude opens one it is given. The extension runs inside Claude, so this is Claude.
-  if (WINDOWS) spawn(process.execPath, [file], { detached: true, stdio: 'ignore' }).unref();
+  // It must not inherit the setting that makes Claude run a script instead of opening its window.
+  if (WINDOWS) spawn(process.execPath, [file], { detached: true, stdio: 'ignore', env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined } }).unref();
   else if (spawnSync('/usr/bin/open', ['-a', 'Claude', file]).status) throw new Trouble(`Version ${found.version} is in Downloads as ${path.basename(file)}. Double-click it, then click Update.`);
   return `Version ${found.version} is open in Claude. Click Update in that window, then start a new chat. The file is also in Downloads.`;
 }
