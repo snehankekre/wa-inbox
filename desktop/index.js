@@ -22,13 +22,13 @@ const at = text("Send later instead of now: 'YYYY-MM-DD HH:MM' in this Mac's tim
 
 // name: [title, reads only?, description, inputs, required inputs, what it does]
 const TOOLS = {
-  who_is_waiting: ['Who is waiting on me', true, "Chats where someone wrote after the user's last message, longest wait first. In groups, only messages that tag the user or reply to them. Looks back 7 days unless since says otherwise, so tell the user that. Leave out ones that need no answer, such as \"thanks\" or \"ok\", and say how many you left out.",
+  who_is_waiting: ['Who is waiting on me', true, "Chats where someone wrote after the user's last message or reaction, longest wait first. In groups, only messages that tag the user or reply to them. Looks back 7 days unless since says otherwise, so tell the user that. Leave out ones that need no answer, such as \"thanks\" or \"ok\", and say how many you left out.",
     { since }, [], a => read.waiting(a.since)],
   catch_up: ['Catch me up', true, 'Everything new in all of the user\'s groups at once, or in all chats. Use it for "what did I miss" when they don\'t name one chat. Looks back 1 day unless since says otherwise. Answer by group: what was asked of the user first, then decisions and dates, then the rest in a line. Skip groups where nothing matters, and say which.',
     { since, all_chats: { type: 'boolean', description: 'Chats with one person as well as groups' } }, [], a => read.catchup(a.since, a.all_chats)],
   list_chats: ['List chats', true, 'Recent chats with unread counts, or the chats whose name contains some text.',
     { name: text('Part of a chat name') }, [], a => read.chats(a.name)],
-  read_chat: ['Read a chat', true, 'Read one chat or group. For "what did I miss", use since. Photos and voice notes show as [photo 123] and [voice note 123], and open_media opens them.',
+  read_chat: ['Read a chat', true, 'Read one chat or group. For "what did I miss", use since. Photos and voice notes show as [photo 123] and [voice note 123], and open_media opens them. Reactions show under a message, with "me" for the user.',
     { chat, since, last: { type: 'integer', minimum: 1, maximum: 500, description: 'How many messages, if since is not given. Default 40' }, only_mine: { type: 'boolean', description: 'Only what the user wrote, to learn how they write to this person' } }, ['chat'],
     a => read.read(a.chat, { since: a.since, last: a.last, mine: a.only_mine })],
   open_media: ['Look at photos and listen to voice notes', true, `See the photos, or get the words of the voice notes, that other tools list as [photo 123] or [voice note 123]. Up to 5 at a time. Several photos share the space and come out smaller, so open one with small text, such as a payment slip, by itself. Open the ones the answer depends on without being asked, such as a photo someone asks about. A voice note's text can have mistakes, so say it came from a voice note.`,

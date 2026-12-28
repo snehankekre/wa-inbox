@@ -61,8 +61,8 @@ and you scan a code with your phone, which adds one linked device to your accoun
 
 | Ask for | What happens |
 |---|---|
-| Who is waiting | Lists chats where the other person wrote last. In groups it counts only messages that tag you or reply to you |
-| What you missed | Reads one chat back to the day you name, or everything new in all your groups at once |
+| Who is waiting | Lists chats where the other person wrote last and you haven't reacted. In groups it counts only messages that tag you or reply to you |
+| What you missed | Reads one chat back to the day you name, or everything new in all your groups at once, with who reacted and how |
 | A photo | Looks at it, so you can ask what a slip, a screenshot, or a picture says |
 | A voice note | Writes out what was said, in the language it was said in. Claude app only |
 | A draft | Reads the chat and your past messages in it, and matches your language, length, and greeting |
@@ -114,11 +114,11 @@ The next time you send something, choose the option not to ask again.
   open it once in WhatsApp. Videos, stickers, and documents show only their name or caption.
 - Voice notes need a Mac with an Apple chip and macOS 13.3 or later. The text can have
   mistakes, most often in names and numbers.
-- A reaction doesn't count as a reply, so a chat you answered with a thumbs up still shows
-  as waiting.
+- A reaction counts as your answer. If you put a thumbs up on a question, that chat no longer
+  shows as waiting, even if you still owe them something. It can't add reactions.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.7.1 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
+- I tested version 0.8.0 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
 - This project has no connection to WhatsApp or Meta.
 
 I wrote up the database it reads in

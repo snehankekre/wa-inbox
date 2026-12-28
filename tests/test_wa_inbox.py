@@ -9,6 +9,11 @@ def reply_to(stanza):
     return b"\x2a" + bytes([len(stanza)]) + stanza.encode()
 
 
+def field(n, value):
+    value = value.encode() if isinstance(value, str) else value
+    return bytes([n * 8 + 2, len(value)]) + value
+
+
 class Inbox(unittest.TestCase):
     command = [sys.executable, BIN]
 
@@ -22,6 +27,7 @@ class Inbox(unittest.TestCase):
             pragma journal_mode=wal;
             create table ZWACHATSESSION (Z_PK integer primary key, ZPARTNERNAME, ZCONTACTJID, ZARCHIVED, ZHIDDEN, ZREMOVED, ZUNREADCOUNT, ZLASTMESSAGEDATE);
             create table ZWAMESSAGE (Z_PK integer primary key, ZCHATSESSION, ZMESSAGEDATE, ZISFROMME, ZMESSAGETYPE, ZTEXT, ZPUSHNAME, ZGROUPMEMBER, ZMEDIAITEM, ZSTANZAID, ZTOJID);
+            create table ZWAMESSAGEINFO (Z_PK integer primary key, ZMESSAGE, ZRECEIPTINFO);
             create table ZWAGROUPMEMBER (Z_PK integer primary key, ZMEMBERJID, ZCONTACTNAME);
             create table ZWAMEDIAITEM (Z_PK integer primary key, ZTITLE, ZMETADATA, ZMEDIALOCALPATH);""")
         lid = sqlite3.connect(os.path.join(self.tmp.name, "LID.sqlite"))
@@ -105,6 +111,38 @@ class Inbox(unittest.TestCase):
         self.assertIn("Ann: [document] plan.pdf\n      for Friday", out)
         self.assertNotIn("plan.pdf", self.run_it("read", "Ann", "--mine"))
         self.assertIn("Ann [chat 1]", self.run_it("read", "+1 555 000 0002"))
+
+    def react(self, message, *reactions):
+        """(sender, emoji) from someone else, "phone" or "mac" as the sender for my own"""
+        parts = [field(2, field(1, "ID") + field(2, e)) if who == "mac" else field(1, field(1, "ID") + (b"" if who == "phone" else field(2, who)) + field(3, e)) for who, e in reactions]
+        self.db.execute("insert into ZWAMESSAGEINFO (ZMESSAGE, ZRECEIPTINFO) values (?,?)", (message, b"\x08\x01" + field(7, b"".join(parts))))
+        self.db.commit()
+
+    def test_reactions_show_who_and_what(self):
+        self.react(self.say(3, "lunch at 1?", member=1), ("777@lid", "👍"), ("999000111222@lid", "🎉"), ("mac", "❤️"), ("555@lid", ""))
+        self.assertIn("lunch at 1?\n      (reactions: Bob 👍, me 🎉, me ❤️)", self.run_it("read", "Team"))
+        self.react(self.say(1, "done", mine=1), (f"{ANN}@s.whatsapp.net", "🙏"))
+        self.assertIn("Me: done\n      (reactions: Ann 🙏)", self.run_it("read", "Ann"))
+
+    def test_my_reaction_answers_a_person(self):
+        self.say(1, "first", ago=300)
+        last = self.say(1, "second", ago=200)
+        self.assertIn("first", self.run_it("waiting"))
+        self.react(last, ("mac", "👍"))
+        self.assertIn("Nobody is waiting", self.run_it("waiting"))
+        self.say(1, "third", ago=100)
+        out = self.run_it("waiting")
+        self.assertIn("third", out)
+        self.assertNotIn("second", out)
+
+    def test_my_reaction_in_a_group_answers_one_message(self):
+        self.say(3, "@999000111222 the budget?", ago=300, member=1)
+        self.react(self.say(3, "@999000111222 lunch?", ago=200, member=1), ("phone", "👍"))
+        out = self.run_it("waiting")
+        self.assertIn("the budget?", out)
+        self.assertNotIn("lunch?", out)
+        self.react(self.say(2, "ok?", ago=50), ("777@lid", "👍"))  # Bob's, so it answers nothing
+        self.assertIn("ok?", self.run_it("waiting"))
 
     def attach(self, name, data):
         os.makedirs(os.path.join(self.tmp.name, "Message", "Media"), exist_ok=True)

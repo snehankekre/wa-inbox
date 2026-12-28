@@ -61,27 +61,45 @@ def varint(b, i):
             return v, i
 
 
-def quoted_id(meta):
-    """A reply's metadata is a protobuf. Top-level field 5 is the id of the message it quotes."""
+def fields(b):
+    """The numbered fields of a protobuf, up to the first thing that isn't one."""
     i = 0
     try:
-        while meta and i < len(meta):
-            key, i = varint(meta, i)
+        while b and i < len(b):
+            key, i = varint(b, i)
             kind = key & 7
             if kind == 0:
-                _, i = varint(meta, i)
+                value, i = varint(b, i)
             elif kind == 2:
-                n, i = varint(meta, i)
-                if key >> 3 == 5:
-                    return meta[i:i + n].decode("ascii", "replace")
-                i += n
+                n, i = varint(b, i)
+                value, i = b[i:i + n], i + n
             elif kind in (1, 5):
-                i += 8 if kind == 1 else 4
+                value, i = None, i + (8 if kind == 1 else 4)
             else:
-                return None
+                return
+            yield key >> 3, value
     except IndexError:
         pass
-    return None
+
+
+def quoted_id(meta):
+    """Field 5 of a reply's metadata is the id of the message it quotes."""
+    return next((v.decode("ascii", "replace") for n, v in fields(meta) if n == 5 and isinstance(v, bytes)), None)
+
+
+def reactions(info):
+    """(who, emoji) pairs, with None for the user. Field 7 of a message's receipts holds them: 1 is a reaction that came
+    in, without a sender if the user made it on another device, and 2 is one made on this Mac."""
+    out = []
+    for part in (v for n, v in fields(info) if n == 7 and isinstance(v, bytes)):
+        for n, v in fields(part):
+            if n in (1, 2) and isinstance(v, bytes):
+                f = dict(fields(v))
+                emoji = f.get(3 if n == 1 else 2)
+                if emoji and isinstance(emoji, bytes):  # empty once it is taken back
+                    sender = f.get(2) if n == 1 else None
+                    out.append((sender.decode("utf-8", "replace") if sender else None, one_line(emoji.decode("utf-8", "replace"), 12)))
+    return out
 
 
 def hidden_jids():
@@ -142,12 +160,13 @@ class WhatsApp:
     def messages(self, where, args=(), limit=None):
         """Oldest first. With a limit, the newest that many."""
         q = f"""select m.Z_PK, m.ZCHATSESSION, m.ZMESSAGEDATE, m.ZISFROMME, m.ZMESSAGETYPE, m.ZTEXT, m.ZPUSHNAME,
-                       g.ZMEMBERJID, g.ZCONTACTNAME, a.ZTITLE, a.ZMETADATA, a.ZMEDIALOCALPATH
+                       g.ZMEMBERJID, g.ZCONTACTNAME, a.ZTITLE, a.ZMETADATA, a.ZMEDIALOCALPATH,
+                       (select ZRECEIPTINFO from ZWAMESSAGEINFO where ZMESSAGE = m.Z_PK)
                 from ZWAMESSAGE m left join ZWAGROUPMEMBER g on g.Z_PK = m.ZGROUPMEMBER left join ZWAMEDIAITEM a on a.Z_PK = m.ZMEDIAITEM
                 where coalesce(m.ZMESSAGETYPE, 0) not in {NOT_A_MESSAGE} and {where}
                 order by m.ZMESSAGEDATE desc, m.Z_PK desc {"limit %d" % limit if limit else ""}"""
         out = []
-        for pk, chat, ts, mine, kind, text, push, member, member_name, title, meta, file in self.db.execute(q, args):
+        for pk, chat, ts, mine, kind, text, push, member, member_name, title, meta, file, info in self.db.execute(q, args):
             c = self.chats.get(chat)
             if not c:
                 continue
@@ -164,7 +183,8 @@ class WhatsApp:
                 body = f"[{TYPES.get(kind, 'type %s' % kind)}{' %d' % pk if kind in OPENS else ''}] {body}".strip()
             quote = self.db.execute("select ZISFROMME, ZTEXT from ZWAMESSAGE where ZSTANZAID = ?", (quoted_id(meta),)).fetchone() if meta else None
             to_me = not mine and (not c["group"] or bool(quote and quote[0]) or any("@" + i in raw for i in self.me))
-            out.append(dict(pk=pk, file=file, chat=c, ts=ts or 0, mine=bool(mine), who=who, body=body, quote=quote, to_me=to_me))
+            reacted = [("me" if not jid or jid.split("@")[0] in self.me else self.person(jid) or ("someone" if c["group"] else c["name"]), emoji) for jid, emoji in reactions(info)]
+            out.append(dict(pk=pk, file=file, reacted=reacted, chat=c, ts=ts or 0, mine=bool(mine), who=who, body=body, quote=quote, to_me=to_me))
         return out[::-1]
 
     def find(self, want):
@@ -200,6 +220,9 @@ def lines(msgs):
         if m["quote"]:
             out.append(f"    (replying to {'me' if m['quote'][0] else 'them'}: {one_line(m['quote'][1] or 'an attachment', 80)})")
         out.append(f"  {when(m['ts'])}  {m['who']}: " + m["body"].replace("\n", "\n      "))
+        if m["reacted"]:
+            more = len(m["reacted"]) - 10
+            out.append("      (reactions: " + ", ".join(f"{who} {emoji}" for who, emoji in m["reacted"][:10]) + (f" and {more} more)" if more > 0 else ")"))
     return "\n".join(out)
 
 
@@ -216,6 +239,9 @@ def waiting(wa, since):
             continue
         mine = wa.db.execute("select max(ZMESSAGEDATE) from ZWAMESSAGE where ZCHATSESSION = ? and ZISFROMME = 1 and ZMESSAGETYPE not in (6, 10, 14)", (c["id"],)).fetchone()[0] or 0
         msgs = [m for m in wa.messages("m.ZCHATSESSION = ? and m.ZISFROMME = 0 and m.ZMESSAGEDATE > ?", (c["id"], max(mine, since))) if m["to_me"]]
+        # a reaction answers that message, and with one person, everything before it
+        answered = [m["ts"] for m in msgs if any(who == "me" for who, _ in m["reacted"])]
+        msgs = [m for m in msgs if (m["ts"] not in answered if c["group"] else m["ts"] > max(answered, default=0))]
         if msgs:
             out.append((c, msgs))
     return sorted(out, key=lambda x: x[1][0]["ts"])

@@ -47,21 +47,37 @@ function oneLine(s, n) {
   return t.length > n ? t.slice(0, n).join('') + '...' : t.join('');
 }
 
-// A reply's metadata is a protobuf. Top-level field 5 is the id of the message it quotes.
-function quotedId(hex) {
-  const b = Buffer.from(hex || '', 'hex');
+// The numbered fields of a protobuf, up to the first thing that isn't one.
+function fields(b) {
+  const found = [];
   let i = 0;
   const varint = () => { let v = 0, m = 1; for (;;) { if (i >= b.length) throw new RangeError(); const x = b[i++]; v += (x & 0x7f) * m; m *= 128; if (x < 0x80) return v; } };
   try {
     while (i < b.length) {
       const key = varint(), kind = key % 8;
-      if (kind === 0) varint();
-      else if (kind === 2) { const n = varint(); if (Math.floor(key / 8) === 5) return b.subarray(i, i + n).toString('latin1'); i += n; }
+      let value = null;
+      if (kind === 0) value = varint();
+      else if (kind === 2) { const n = varint(); value = b.subarray(i, i + n); i += n; }
       else if (kind === 1 || kind === 5) i += kind === 1 ? 8 : 4;
-      else return null;
+      else break;
+      found.push([Math.floor(key / 8), value]);
     }
   } catch { /* cut short */ }
-  return null;
+  return found;
+}
+
+const inside = (b, ...wanted) => fields(b).filter(([n, v]) => wanted.includes(n) && Buffer.isBuffer(v));
+
+// Field 5 of a reply's metadata is the id of the message it quotes.
+const quotedId = hex => inside(Buffer.from(hex || '', 'hex'), 5)[0]?.[1].toString('latin1') || null;
+
+// Who reacted and how, with null for the user. Field 7 of a message's receipts holds them: 1 is a reaction that came in,
+// without a sender if the user made it on another device, and 2 is one made on this Mac.
+function reactions(hex) {
+  return inside(Buffer.from(hex || '', 'hex'), 7).flatMap(([, part]) => inside(part, 1, 2)).map(([n, v]) => {
+    const f = new Map(inside(v, 2, 3));
+    return { jid: n === 1 && f.get(2)?.length ? f.get(2).toString() : null, emoji: oneLine((f.get(n === 1 ? 3 : 2) || '').toString(), 12) };
+  }).filter(r => r.emoji); // empty once it is taken back
 }
 
 function hiddenJids() {
@@ -105,7 +121,8 @@ class WhatsApp {
 
   messages(where, limit) { // oldest first; with a limit, the newest that many
     const rows = query(`select m.Z_PK pk, m.ZCHATSESSION chat, m.ZMESSAGEDATE ts, m.ZISFROMME mine, m.ZMESSAGETYPE kind, m.ZTEXT text, m.ZPUSHNAME push,
-        g.ZMEMBERJID member, g.ZCONTACTNAME memberName, a.ZTITLE title, a.ZMEDIALOCALPATH file, hex(a.ZMETADATA) meta
+        g.ZMEMBERJID member, g.ZCONTACTNAME memberName, a.ZTITLE title, a.ZMEDIALOCALPATH file, hex(a.ZMETADATA) meta,
+        (select hex(ZRECEIPTINFO) from ZWAMESSAGEINFO where ZMESSAGE = m.Z_PK) info
       from ZWAMESSAGE m left join ZWAGROUPMEMBER g on g.Z_PK = m.ZGROUPMEMBER left join ZWAMEDIAITEM a on a.Z_PK = m.ZMEDIAITEM
       where coalesce(m.ZMESSAGETYPE, 0) not in ${NOT_A_MESSAGE} and ${where}
       order by m.ZMESSAGEDATE desc, m.Z_PK desc ${limit ? `limit ${Number(limit)}` : ''}`).filter(r => this.chats.has(r.chat));
@@ -123,7 +140,8 @@ class WhatsApp {
       let body = clean(raw).replace(/@(\d{8,})/g, (_, n) => '@' + (this.me.includes(n) ? 'me' : this.person(n) || n));
       if (r.kind) body = `[${TYPES[r.kind] || `type ${r.kind}`}${OPENS.includes(r.kind) ? ` ${r.pk}` : ''}] ${body}`.trim();
       const toMe = !r.mine && (!chat.group || !!replying?.mine || this.me.some(i => raw.includes('@' + i)));
-      return { chat, kind: r.kind, file: r.file, ts: r.ts || 0, mine: !!r.mine, who, body, quote: replying, toMe };
+      const reacted = reactions(r.info).map(({ jid, emoji }) => ({ emoji, who: !jid || this.me.includes(user(jid)) ? 'me' : this.person(jid) || (chat.group ? 'someone' : chat.name) }));
+      return { chat, reacted, kind: r.kind, file: r.file, ts: r.ts || 0, mine: !!r.mine, who, body, quote: replying, toMe };
     });
   }
 
@@ -153,7 +171,8 @@ function ago(text) {
 }
 
 const show = msgs => msgs.map(m => (m.quote ? `    (replying to ${m.quote.mine ? 'me' : 'them'}: ${oneLine(m.quote.text || 'an attachment', 80)})\n` : '')
-  + `  ${when(m.ts)}  ${m.who}: ${m.body.replaceAll('\n', '\n      ')}`).join('\n');
+  + `  ${when(m.ts)}  ${m.who}: ${m.body.replaceAll('\n', '\n      ')}`
+  + (m.reacted.length ? `\n      (reactions: ${m.reacted.slice(0, 10).map(r => `${r.who} ${r.emoji}`).join(', ')}${m.reacted.length > 10 ? ` and ${m.reacted.length - 10} more` : ''})` : '')).join('\n');
 
 function waiting(since = '7d') {
   const wa = new WhatsApp(), from = ago(since), found = [];
@@ -161,6 +180,11 @@ function waiting(since = '7d') {
   const by = new Map();
   for (const m of wa.messages(`m.ZISFROMME = 0 and m.ZMESSAGEDATE > ${from}`)) {
     if (m.toMe && !m.chat.archived && m.ts > (mine.get(m.chat.id) || 0)) by.set(m.chat, [...(by.get(m.chat) || []), m]);
+  }
+  for (const [c, all] of by) { // a reaction answers that message, and with one person, everything before it
+    const answered = all.filter(m => m.reacted.some(r => r.who === 'me')).map(m => m.ts), last = Math.max(0, ...answered);
+    const left = all.filter(m => (c.group ? !answered.includes(m.ts) : m.ts > last));
+    if (left.length) by.set(c, left); else by.delete(c);
   }
   for (const [c, msgs] of [...by].sort((a, b) => a[1][0].ts - b[1][0].ts)) {
     found.push(`\n${c.name} [chat ${c.id}]${msgs.length > 5 ? `, ${msgs.length} messages, last 5` : ''}\n${show(msgs.slice(-5))}`);
