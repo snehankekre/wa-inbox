@@ -13,10 +13,15 @@ if [ ! -x $w/build/bin/whisper-cli ]; then
     -DGGML_NATIVE=OFF -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF >/dev/null
   cmake --build $w/build --target whisper-cli -j 8 >/dev/null
 fi
+# Windows gets whisper.cpp's own build, which picks the right library for the processor
+z=.whisper/whisper-bin-x64-b5907.zip
+[ -f $z ] || curl -fsSL -o $z https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip
+[ "$(shasum -a 256 $z | cut -d ' ' -f 1)" = ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b ] || { echo "$z isn't the file it was"; exit 1; }
 rm -rf dist && mkdir -p dist/pack
 cp desktop/*.js desktop/manifest.json desktop/icon.png LICENSE README.md "shortcut/wa-inbox message.shortcut" dist/pack/
 cp $w/build/bin/whisper-cli dist/pack/ && cp $w/LICENSE dist/pack/LICENSE-whisper.cpp
 strip -x dist/pack/whisper-cli 2>/dev/null && codesign -f -s - dist/pack/whisper-cli 2>/dev/null
+unzip -qj $z 'Release/whisper-cli.exe' 'Release/whisper.dll' 'Release/ggml*.dll' -d dist/pack/windows
 (cd dist/pack && zip -qrX ../wa-inbox.mcpb .)
 rm -r dist/pack
 echo "dist/wa-inbox.mcpb $want"

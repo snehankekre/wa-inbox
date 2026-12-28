@@ -13,6 +13,8 @@ const TYPES = { 1: 'photo', 2: 'video', 3: 'voice note', 4: 'contact', 5: 'locat
 const OPENS = [1, 3]; // these show their number, which attachments() takes
 const NOT_A_MESSAGE = '(6, 10, 14)'; // group notices, encryption notices, deleted messages
 
+const WEB = process.platform === 'win32' || !!process.env.WA_INBOX_WEB;
+
 class Trouble extends Error {} // something the person can fix; the text says how
 
 const quote = s => `'${String(s).replaceAll('\0', '').replaceAll("'", "''")}'`;
@@ -119,16 +121,20 @@ class WhatsApp {
     return oneLine(this.names.get(user(jid)) || this.names.get(phone) || '', 60) || (phone ? `+${phone}` : '');
   }
 
-  messages(where, limit) { // oldest first; with a limit, the newest that many
+  // Oldest first; with last, the newest that many. since is in the database's seconds, ids are Z_PKs.
+  messages({ chat, since, mine, ids, words, last: limit }) {
+    const like = words && quote(`%${words.replace(/[%_\\]/g, '\\$&')}%`);
+    const where = [chat && `m.ZCHATSESSION = ${chat.id}`, since && `m.ZMESSAGEDATE > ${since}`, mine && 'm.ZISFROMME = 1', ids && `m.Z_PK in (${ids.map(Number)}) and m.ZMESSAGETYPE in (${OPENS})`,
+      words && `(m.ZTEXT like ${like} escape '\\' or a.ZTITLE like ${like} escape '\\')`].filter(Boolean).join(' and ') || '1';
     const rows = query(`select m.Z_PK pk, m.ZCHATSESSION chat, m.ZMESSAGEDATE ts, m.ZISFROMME mine, m.ZMESSAGETYPE kind, m.ZTEXT text, m.ZPUSHNAME push,
         g.ZMEMBERJID member, g.ZCONTACTNAME memberName, a.ZTITLE title, a.ZMEDIALOCALPATH file, hex(a.ZMETADATA) meta,
         (select hex(ZRECEIPTINFO) from ZWAMESSAGEINFO where ZMESSAGE = m.Z_PK) info
       from ZWAMESSAGE m left join ZWAGROUPMEMBER g on g.Z_PK = m.ZGROUPMEMBER left join ZWAMEDIAITEM a on a.Z_PK = m.ZMEDIAITEM
       where coalesce(m.ZMESSAGETYPE, 0) not in ${NOT_A_MESSAGE} and ${where}
       order by m.ZMESSAGEDATE desc, m.Z_PK desc ${limit ? `limit ${Number(limit)}` : ''}`).filter(r => this.chats.has(r.chat));
-    const ids = [...new Set(rows.map(r => (r.quoted = quotedId(r.meta))).filter(Boolean))], quotes = new Map();
-    for (let i = 0; i < ids.length; i += 500) {
-      for (const q of query(`select ZSTANZAID id, ZISFROMME mine, ZTEXT text from ZWAMESSAGE where ZSTANZAID in (${ids.slice(i, i + 500).map(quote)})`)) quotes.set(q.id, q);
+    const replies = [...new Set(rows.map(r => (r.quoted = quotedId(r.meta))).filter(Boolean))], quotes = new Map();
+    for (let i = 0; i < replies.length; i += 500) {
+      for (const q of query(`select ZSTANZAID id, ZISFROMME mine, ZTEXT text from ZWAMESSAGE where ZSTANZAID in (${replies.slice(i, i + 500).map(quote)})`)) quotes.set(q.id, q);
     }
     return rows.reverse().map(r => {
       const chat = this.chats.get(r.chat), replying = quotes.get(r.quoted);
@@ -158,6 +164,9 @@ class WhatsApp {
   }
 }
 
+// On Windows, WhatsApp keeps its messages encrypted, so WhatsApp Web stands in for the database.
+const connect = async () => (WEB ? require('./webread.js').connect() : new WhatsApp());
+
 const two = n => String(n).padStart(2, '0');
 function when(ts) {
   const d = new Date((ts + EPOCH) * 1000);
@@ -174,28 +183,25 @@ const show = msgs => msgs.map(m => (m.quote ? `    (replying to ${m.quote.mine ?
   + `  ${when(m.ts)}  ${m.who}: ${m.body.replaceAll('\n', '\n      ')}`
   + (m.reacted.length ? `\n      (reactions: ${m.reacted.slice(0, 10).map(r => `${r.who} ${r.emoji}`).join(', ')}${m.reacted.length > 10 ? ` and ${m.reacted.length - 10} more` : ''})` : '')).join('\n');
 
-function waiting(since = '7d') {
-  const wa = new WhatsApp(), from = ago(since), found = [];
-  const mine = new Map(query(`select ZCHATSESSION chat, max(ZMESSAGEDATE) ts from ZWAMESSAGE where ZISFROMME = 1 and ZMESSAGETYPE not in ${NOT_A_MESSAGE} group by 1`).map(r => [r.chat, r.ts]));
-  const by = new Map();
-  for (const m of wa.messages(`m.ZISFROMME = 0 and m.ZMESSAGEDATE > ${from}`)) {
-    if (m.toMe && !m.chat.archived && m.ts > (mine.get(m.chat.id) || 0)) by.set(m.chat, [...(by.get(m.chat) || []), m]);
+async function waiting(since = '7d') {
+  const wa = await connect(), by = new Map();
+  for (const m of await wa.messages({ since: ago(since) })) {
+    if (m.mine) by.delete(m.chat); // answered
+    else if (m.toMe && !m.chat.archived) by.set(m.chat, [...(by.get(m.chat) || []), m]);
   }
   for (const [c, all] of by) { // a reaction answers that message, and with one person, everything before it
     const answered = all.filter(m => m.reacted.some(r => r.who === 'me')).map(m => m.ts), last = Math.max(0, ...answered);
     const left = all.filter(m => (c.group ? !answered.includes(m.ts) : m.ts > last));
     if (left.length) by.set(c, left); else by.delete(c);
   }
-  for (const [c, msgs] of [...by].sort((a, b) => a[1][0].ts - b[1][0].ts)) {
-    found.push(`\n${c.name} [chat ${c.id}]${msgs.length > 5 ? `, ${msgs.length} messages, last 5` : ''}\n${show(msgs.slice(-5))}`);
-  }
+  const found = [...by].sort((a, b) => a[1][0].ts - b[1][0].ts).map(([c, msgs]) => `\n${c.name} [chat ${c.id}]${msgs.length > 5 ? `, ${msgs.length} messages, last 5` : ''}\n${show(msgs.slice(-5))}`);
   return found.length ? `${NOTICE}${found.length} chats, longest wait first\n${found.join('\n')}` : 'Nobody is waiting on you.';
 }
 
 // Every chat with something new. Long ones are cut to their newest messages until the whole answer is a readable size.
-function catchup(since = '1d', all = false) {
-  const wa = new WhatsApp(), by = new Map();
-  for (const m of wa.messages(`m.ZMESSAGEDATE > ${ago(since)}`)) if ((all || m.chat.group) && !m.chat.archived) by.set(m.chat, [...(by.get(m.chat) || []), m]);
+async function catchup(since = '1d', all = false) {
+  const wa = await connect(), by = new Map();
+  for (const m of await wa.messages({ since: ago(since) })) if ((all || m.chat.group) && !m.chat.archived) by.set(m.chat, [...(by.get(m.chat) || []), m]);
   const found = [...by].filter(([, msgs]) => msgs.some(m => !m.mine)).sort((a, b) => b[1].at(-1).ts - a[1].at(-1).ts);
   const what = all ? 'chats' : 'groups';
   if (!found.length) return `Nothing new in your ${what}.`;
@@ -207,20 +213,19 @@ function catchup(since = '1d', all = false) {
   return `${NOTICE}${found.length} ${what} with something new, latest first\n${text}`;
 }
 
-function read(name, { since, last = 40, mine } = {}) {
-  const wa = new WhatsApp(), c = wa.find(name);
-  const msgs = wa.messages(`m.ZCHATSESSION = ${c.id} and m.ZMESSAGEDATE > ${since ? ago(since) : 0}${mine ? ' and m.ZISFROMME = 1' : ''}`, since ? 0 : last);
+async function read(name, { since, last = 40, mine } = {}) {
+  const wa = await connect(), c = wa.find(name);
+  const msgs = await wa.messages({ chat: c, mine, ...(since ? { since: ago(since) } : { last }) });
   return `${NOTICE}${c.name} [chat ${c.id}], ${msgs.length} messages\n${show(msgs)}`;
 }
 
-function search(words, last = 30) {
-  const like = quote(`%${words.replace(/[%_\\]/g, '\\$&')}%`);
-  const msgs = new WhatsApp().messages(`(m.ZTEXT like ${like} escape '\\' or a.ZTITLE like ${like} escape '\\')`, last);
+async function search(words, last = 30) {
+  const msgs = await (await connect()).messages({ words, last });
   return `${NOTICE}${msgs.length} messages\n` + msgs.map(m => `${m.chat.name} [chat ${m.chat.id}]\n${show([m])}`).join('\n');
 }
 
-function attachments(numbers) {
-  const found = new WhatsApp().messages(`m.Z_PK in (${numbers.map(Number)}) and m.ZMESSAGETYPE in (${OPENS})`);
+async function attachments(numbers) {
+  const found = await (await connect()).messages({ ids: numbers });
   if (!found.length) throw new Trouble('No photo or voice note has that number. Read the chat again, and use the number in [photo 123] or [voice note 123].');
   return found.map(m => {
     const file = m.file && path.join(SRC, 'Message', m.file);
@@ -228,21 +233,21 @@ function attachments(numbers) {
   });
 }
 
-function chats(name = '') {
-  return [...new WhatsApp().chats.values()].filter(c => c.name.toLowerCase().includes(name.toLowerCase())).slice(0, 40)
+async function chats(name = '') {
+  return [...(await connect()).chats.values()].filter(c => c.name.toLowerCase().includes(name.toLowerCase())).slice(0, 40)
     .map(c => `${String(c.id).padStart(5)}  ${when(c.last)}  ${c.name}${c.group ? ' (group)' : ''}${c.unread > 0 ? `  ${c.unread} unread` : ''}`).join('\n') || 'No chats match.';
 }
 
-function hide(name) {
-  const c = new WhatsApp().find(name);
+async function hide(name) {
+  const c = (await connect()).find(name);
   fs.mkdirSync(path.dirname(HIDDEN), { recursive: true });
   fs.appendFileSync(HIDDEN, `${c.jid}\t${c.name}\n`);
   return `${c.name} is hidden. To undo it, delete its line in ${HIDDEN}`;
 }
 
-function check() {
-  const wa = new WhatsApp(), last = Math.max(0, ...[...wa.chats.values()].map(c => c.last));
+async function check() {
+  const wa = await connect(), last = Math.max(0, ...[...wa.chats.values()].map(c => c.last));
   return `Working. ${wa.chats.size} chats, newest message ${last ? when(last) : 'none'}.` + (wa.me.length ? '' : "\nI couldn't tell which number is yours, so tags in groups won't be noticed. Replies to you still will.");
 }
 
-module.exports = { Trouble, NOTICE, attachments, WhatsApp, query, quote, now, waiting, catchup, read, search, chats, hide, check };
+module.exports = { Trouble, NOTICE, TYPES, OPENS, EPOCH, WEB, clean, oneLine, hiddenJids, attachments, WhatsApp, query, quote, now, waiting, catchup, read, search, chats, hide, check };

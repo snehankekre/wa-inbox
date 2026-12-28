@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Trouble } = require('./read.js');
-const { HOME } = require('./web.js');
+const { HOME, WINDOWS } = require('./web.js');
 
 const LATEST = 'https://api.github.com/repos/snehankekre/wa-inbox/releases/latest', SEEN = path.join(HOME, 'update.json');
 const version = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8')).version;
@@ -45,7 +45,8 @@ async function update() {
   if (found.digest !== `sha256:${createHash('sha256').update(data).digest('hex')}`) throw new Trouble("The download doesn't match what GitHub lists, so nothing was opened. Try again later.");
   const file = path.join(os.homedir(), 'Downloads', `wa-inbox-${found.version}.mcpb`);
   fs.writeFileSync(file, data);
-  if (spawnSync('/usr/bin/open', ['-a', 'Claude', file]).status) throw new Trouble(`Version ${found.version} is in Downloads as ${path.basename(file)}. Double-click it, then click Update.`);
+  const open = WINDOWS ? spawnSync('powershell.exe', ['-NoProfile', '-Command', `Start-Process -LiteralPath '${file.replaceAll("'", "''")}'`], { windowsHide: true }) : spawnSync('/usr/bin/open', ['-a', 'Claude', file]);
+  if (open.status) throw new Trouble(`Version ${found.version} is in Downloads as ${path.basename(file)}. Double-click it, then click Update.`);
   return `Version ${found.version} is open in Claude. Click Update in that window, then start a new chat. The file is also in Downloads.`;
 }
 

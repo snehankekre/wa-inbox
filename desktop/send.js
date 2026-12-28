@@ -9,7 +9,7 @@ const path = require('node:path');
 const read = require('./read.js');
 const web = require('./web.js');
 
-const { Trouble } = read, { HOME, Unsure, sleep } = web;
+const { Trouble } = read, { HOME, WINDOWS, Unsure, sleep } = web;
 const JOBS = path.join(HOME, 'scheduled'), UNSURE = path.join(HOME, 'unsure.json'), AGENTS = path.join(os.homedir(), 'Library/LaunchAgents');
 const SHORTCUT = 'wa-inbox message';
 const address = chat => (chat.group ? chat.id : `+${chat.phone}`); // what the shortcut takes
@@ -28,6 +28,7 @@ function addShortcut() {
 const ADD = 'A Shortcuts window is open. Click Add Shortcut. The first time a message is sent, macOS asks for permission: choose Always Allow.';
 
 function setUpTexts() {
+  if (WINDOWS) return 'On Windows, texts go through WhatsApp Web, so the step "chrome" is the only one needed.';
   if (hasShortcut()) return 'Ready to send texts through the WhatsApp Mac app.';
   addShortcut();
   return ADD;
@@ -95,7 +96,11 @@ async function message({ chat: want, text = '', file, at, checked, reply_to: rep
   } else if (!text) throw new Trouble('There is nothing to send.');
   if (file && reply) throw new Trouble('A file can\'t be sent as a reply. Send the text as the reply, and the file after it.');
   const time = at && due(at);
-  if (!file && !reply) {
+  if (WINDOWS && time) {
+    if (file || reply) throw new Trouble('Only texts can be scheduled. Files and replies can be sent now.');
+    return web.whatsapp(async page => { const chat = await web.find(page, want, pick); ready(chat, checked); await web.tagged(page, chat, text); return schedule(chat, text, time); });
+  }
+  if (!WINDOWS && !file && !reply) {
     const chat = pick([...new read.WhatsApp().chats.values()].map(c => ({ id: c.jid, pk: c.id, name: c.name, phone: c.phone, group: c.group })), want);
     if (chat.group ? !hasTag(text) : chat.phone) {
       if (!hasShortcut()) { addShortcut(); throw new Trouble(`Nothing was sent yet. ${ADD} Then ask me to send it again.`); }
@@ -116,7 +121,7 @@ async function message({ chat: want, text = '', file, at, checked, reply_to: rep
 
 function due(text) {
   const m = /^(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)$/.exec(text), t = m && new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]);
-  if (!t || t.getMonth() !== m[2] - 1 || t.getHours() !== +m[4]) throw new Trouble("Write the time as 'YYYY-MM-DD HH:MM', in this Mac's time zone.");
+  if (!t || t.getMonth() !== m[2] - 1 || t.getHours() !== +m[4]) throw new Trouble("Write the time as 'YYYY-MM-DD HH:MM', in this computer's time zone.");
   const ahead = t - Date.now(); // launchd has no year, so a year ahead would be ambiguous
   if (ahead <= 0 || ahead > 300 * 86400000) throw new Trouble('The time must be in the future, and less than 300 days away.');
   return t;
@@ -158,6 +163,7 @@ function schedule(chat, text, time) {
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   const write = (name, data) => fs.writeFileSync(path.join(folder, name), data, { mode: 0o600 });
   write('job.json', JSON.stringify({ what: 'message', app: true, chat, text, id, at, state: 'waiting' })); // the same shape bin/wa-send uses
+  if (WINDOWS) return `Scheduled for ${at} [${id}]. The PC has to be awake then, with the Claude app open.`;
   write('input.json', JSON.stringify({ to: address(chat), text }));
   write('run.sh', RUN);
   write('agent.json', JSON.stringify({ Label: label(id), RunAtLoad: true, ProgramArguments: ['/bin/sh', path.join(folder, 'run.sh'), id, String(time / 1000)],
@@ -169,6 +175,21 @@ function schedule(chat, text, time) {
   if (r.status) { cancel(id); throw new Trouble(`macOS refused to schedule it: ${(r.stderr || '').trim()}`); }
   return `Scheduled for ${at} [${id}]. The Mac has to be on and awake.`;
 }
+
+// Windows has nothing of ours to run once the Claude app is closed, so the extension sends these while it is open.
+async function sendDue() {
+  for (const j of jobs().filter(j => j.state === 'waiting')) {
+    const late = Date.now() - new Date(j.at.replace(' ', 'T')), folder = path.join(JOBS, j.id);
+    if (late < 0) continue;
+    try { fs.mkdirSync(path.join(folder, 'started')); } catch { continue; } // another copy of the extension has it
+    const state = text => fs.writeFileSync(path.join(folder, 'job.json'), JSON.stringify({ ...j, state: text }));
+    if (late > 3600000) { state('not sent: The PC was off, asleep, or the Claude app was closed at that time.'); continue; }
+    state('started, and not confirmed yet. If that time is long past, look at the chat');
+    try { await message({ chat: j.chat.phone ? `+${j.chat.phone}` : j.chat.name, text: j.text }); fs.rmSync(folder, { recursive: true, force: true }); } catch (e) { state(e.message); }
+  }
+}
+
+const keepTime = () => { if (WINDOWS) setInterval(() => sendDue().catch(() => {}), 15000).unref(); };
 
 function jobs() {
   const ids = fs.existsSync(JOBS) ? fs.readdirSync(JOBS) : [];
@@ -182,6 +203,7 @@ function scheduled() {
 function cancel(id) {
   if (!/^[0-9a-f]{6}$/.test(id) || !fs.existsSync(path.join(JOBS, id, 'job.json'))) throw new Trouble(`Nothing is scheduled as '${id}'. Look at the list of scheduled messages.`);
   fs.rmSync(path.join(JOBS, id), { recursive: true });
+  if (WINDOWS) return 'Cancelled.';
   fs.rmSync(path.join(AGENTS, `${label(id)}.plist`), { force: true });
   command('/bin/launchctl', ['bootout', `gui/${process.getuid()}/${label(id)}`]);
   return 'Cancelled.';
@@ -199,7 +221,7 @@ async function linkChrome() {
   const linking = web.whatsapp(() => {}, true);
   linking.catch(() => {});
   await Promise.race([linking, sleep(2000)]); // no browser, or one already open, fails at once
-  return 'A Chrome window is opening with a code. On the phone: WhatsApp > Settings > Linked devices > Link a device, then scan it within 100 seconds. The window closes by itself once it is linked. Then try the send again.';
+  return 'A Chrome window is opening with a code. On the phone: WhatsApp > Settings > Linked devices > Link a device, then scan it within 5 minutes. ' + (WINDOWS ? 'Once it is linked, the window moves out of sight and older messages keep arriving for several minutes. Leave the Claude app open, then ask again.' : 'The window closes by itself once it is linked. Then try the send again.');
 }
 
-module.exports = { Unsure, message, edit, about, scheduled, cancel, setUpTexts, linkChrome, pick, due };
+module.exports = { Unsure, keepTime, sendDue, message, edit, about, scheduled, cancel, setUpTexts, linkChrome, pick, due };

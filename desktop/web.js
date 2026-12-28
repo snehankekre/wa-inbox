@@ -1,12 +1,13 @@
 // WhatsApp Web in a Chrome window with a separate profile, over the DevTools protocol. The Claude app's version of the
 // Chrome half of bin/wa-send. If WhatsApp Web changes, both need the same fix.
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Trouble } = require('./read.js');
 
-const HOME = path.join(os.homedir(), 'Library/Application Support/wa-inbox');
+const WINDOWS = process.platform === 'win32', HERE = WINDOWS ? 'PC' : 'Mac';
+const HOME = WINDOWS ? path.join(process.env.APPDATA || os.homedir(), 'wa-inbox') : path.join(os.homedir(), 'Library/Application Support/wa-inbox');
 const PROFILE = path.join(HOME, 'chrome'), LINKED = path.join(HOME, 'linked'), PORT = path.join(PROFILE, 'DevToolsActivePort');
 const BROWSERS = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'];
 const sleep = ms => new Promise(done => setTimeout(done, ms));
@@ -14,22 +15,44 @@ const sleep = ms => new Promise(done => setTimeout(done, ms));
 class Unsure extends Error {} // it may or may not have been sent; never retry this by itself
 
 class Page {
+  constructor() { this.n = 0; this.waiting = new Map(); this.events = []; this.open = true; }
+
+  got(text) { const m = JSON.parse(text); if (m.id) { this.waiting.get(m.id)?.(m); this.waiting.delete(m.id); } else this.events.push(m); }
+
+  gone() { this.open = false; for (const done of this.waiting.values()) done({ error: { message: 'Chrome closed the connection' } }); this.waiting.clear(); }
+
   static async open(url) {
-    const p = new Page();
-    p.n = 0; p.waiting = new Map(); p.events = [];
-    p.ws = new WebSocket(url);
-    await new Promise((ok, no) => { p.ws.onopen = ok; p.ws.onerror = () => no(new Error('Chrome refused the connection')); });
-    p.ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id) { p.waiting.get(m.id)?.(m); p.waiting.delete(m.id); } else p.events.push(m); };
-    p.ws.onclose = () => { for (const done of p.waiting.values()) done({ error: { message: 'Chrome closed the connection' } }); p.waiting.clear(); };
+    const p = new Page(), ws = new WebSocket(url);
+    await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('Chrome refused the connection')); });
+    ws.onmessage = e => p.got(e.data);
+    ws.onclose = () => p.gone();
+    p.send = text => ws.send(text);
     return p;
   }
 
+  // Over the browser's input and output, which no other program can reach. It closes when this program ends.
+  static async start(app, args) {
+    const p = new Page(), browser = spawn(app, ['--remote-debugging-pipe', ...args], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    let text = '';
+    browser.on('error', () => p.gone()).on('exit', () => p.gone());
+    browser.stdio[3].on('error', () => p.gone());
+    browser.stdio[4].setEncoding('utf8').on('error', () => p.gone()).on('data', d => { const all = (text + d).split('\0'); text = all.pop(); all.forEach(m => p.got(m)); });
+    p.send = m => browser.stdio[3].write(m + '\0');
+    for (const end = Date.now() + 40000; ; await sleep(300)) {
+      const { targetInfos = [] } = await p.cdp('Target.getTargets').catch(() => ({}));
+      const tab = targetInfos.find(t => t.type === 'page' && t.url.startsWith('https://web.whatsapp.com'));
+      if (tab) { p.target = tab.targetId; p.session = (await p.cdp('Target.attachToTarget', { targetId: tab.targetId, flatten: true })).sessionId; return p; }
+      if (!p.open || Date.now() > end) throw new Trouble("The browser didn't open WhatsApp Web. Check the internet connection and try again.");
+    }
+  }
+
   async cdp(method, params = {}) {
+    if (!this.open) throw new Error(`${method}: the browser is closed`);
     const m = await new Promise(done => {
       const id = ++this.n;
       const timer = setTimeout(() => { this.waiting.delete(id); done({ error: { message: 'no answer from Chrome' } }); }, 120000);
       this.waiting.set(id, r => { clearTimeout(timer); done(r); });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      this.send(JSON.stringify({ id, method, params, ...(this.session && !method.startsWith('Browser.') && { sessionId: this.session }) }));
     });
     if (m.error) throw new Error(`${method}: ${m.error.message}`);
     return m.result;
@@ -83,20 +106,43 @@ function whatsapp(work, link = false) {
   return turn;
 }
 
-async function session(work, link) {
-  if (!link && !fs.existsSync(LINKED)) throw new Trouble('This needs WhatsApp Web, which isn\'t linked yet. Use set_up with the step "chrome".');
-  const app = BROWSERS.flatMap(b => [`/Applications/${b}.app`, path.join(os.homedir(), `Applications/${b}.app`)]).find(p => fs.existsSync(p));
+function browser() {
+  const places = WINDOWS ? ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe', 'BraveSoftware/Brave-Browser/Application/brave.exe']
+    .flatMap(b => [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean).map(d => path.join(d, b)))
+    : BROWSERS.flatMap(b => [`/Applications/${b}.app`, path.join(os.homedir(), `Applications/${b}.app`)]);
+  const app = places.find(p => fs.existsSync(p));
   if (!app) throw new Trouble('This needs Google Chrome. Install it from google.com/chrome and try again.');
-  if (await pageUrl()) throw new Trouble('Another WhatsApp send is still running. Try again in a few seconds.');
+  return app;
+}
+
+// Everything on Windows goes through this window, so it stays open, out of sight, until it has been idle for a while.
+let kept, closing;
+const IDLE = 10 * 60000;
+
+async function openPage(link) {
+  const app = browser(), args = [`--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'];
   fs.mkdirSync(path.join(PROFILE, 'Default'), { recursive: true, mode: 0o700 });
   const prefs = path.join(PROFILE, 'Default/Preferences'); // attaching a file finds WhatsApp's buttons by their English names
   if (!fs.existsSync(prefs)) fs.writeFileSync(prefs, JSON.stringify({ intl: { accept_languages: 'en-US,en', selected_languages: 'en-US,en' } }));
+  if (WINDOWS) return Page.start(app, [...args, ...(link ? [] : ['--window-position=-32000,-32000']), 'https://web.whatsapp.com']);
+  if (await pageUrl()) throw new Trouble('Another WhatsApp send is still running. Try again in a few seconds.');
   fs.rmSync(PORT, { force: true });
-  spawnSync('/usr/bin/open', [link ? '-na' : '-gna', app, '--args', `--user-data-dir=${PROFILE}`, '--remote-debugging-port=0', '--no-first-run',
-    '--no-default-browser-check', '--disable-backgrounding-occluded-windows', 'https://web.whatsapp.com']);
+  spawnSync('/usr/bin/open', [link ? '-na' : '-gna', app, '--args', '--remote-debugging-port=0', ...args, 'https://web.whatsapp.com']);
   let url;
   for (const end = Date.now() + 40000; !(url = await pageUrl()); await sleep(500)) if (Date.now() > end) throw new Trouble("Chrome didn't open WhatsApp Web. Check your internet connection and try again.");
-  const page = await Page.open(url);
+  return Page.open(url);
+}
+
+async function session(work, link) {
+  if (!link && !fs.existsSync(LINKED)) throw new Trouble('This needs WhatsApp Web, which isn\'t linked yet. Use set_up with the step "chrome".');
+  clearTimeout(closing);
+  if (link && kept) { await kept.cdp('Browser.close').catch(() => {}); kept = null; await sleep(1500); }
+  if (kept?.open && await kept.js(state).catch(() => '') === 'ready') {
+    try { return await work(kept); } finally { rest(); }
+  }
+  if (kept) { await kept.cdp('Browser.close').catch(() => {}); kept = null; await sleep(1500); }
+  const page = await openPage(link);
+  let ready = false;
   try {
     if (link) await page.cdp('Page.bringToFront');
     for (const start = Date.now(); ; await sleep(500)) {
@@ -106,14 +152,30 @@ async function session(work, link) {
         fs.rmSync(LINKED, { force: true });
         throw new Trouble('WhatsApp signed the sending window out. Use set_up with the step "chrome".');
       }
-      if (Date.now() - start > 100000) throw new Trouble(link ? 'Nobody scanned the code in time.' : "WhatsApp Web didn't finish loading. Nothing was sent.");
+      if (!page.open) throw new Trouble(link ? 'The window was closed before the code was scanned.' : 'The browser closed. Try again.');
+      if (Date.now() - start > (link ? 300000 : 100000)) throw new Trouble(link ? 'Nobody scanned the code in time.' : "WhatsApp Web didn't finish loading. Nothing was sent.");
     }
     fs.writeFileSync(LINKED, '');
     await page.steady(() => require('WAWebCollections').Chat.getModelsArray().map(c => c.id._serialized + c.formattedTitle).sort());
+    ready = true;
     return await work(page);
   } finally {
-    await page.cdp('Browser.close').catch(() => {});
+    if (WINDOWS && ready) {
+      if (link) await outOfSight(page).catch(() => {});
+      kept = page;
+      rest(link ? 3 * IDLE : IDLE); // a new link is still receiving older messages
+    } else await page.cdp('Browser.close').catch(() => {});
   }
+}
+
+async function outOfSight(page) {
+  const { windowId } = await page.cdp('Browser.getWindowForTarget', { targetId: page.target });
+  await page.cdp('Browser.setWindowBounds', { windowId, bounds: { left: -32000, top: -32000 } });
+}
+
+function rest(wait = IDLE) {
+  closing = setTimeout(() => { const page = kept; kept = null; page?.cdp('Browser.close').catch(() => {}); }, wait);
+  closing.unref();
 }
 
 const find = (page, want, pick) => page.js(() => {
@@ -195,7 +257,8 @@ async function deliver(page, { chat, text, file, reply }, unsure) {
   const a = { id: chat.id, quote: quote?.id, start: Date.now() / 1000 - 5, text: body, tags, name: path.basename(file || ''), kind: /\.(jpe?g|png)$/i.test(file || '') ? 'image' : file ? 'document' : 'chat' };
   const problem = await page.js(a => {
     const day = require('WAWebCollections').Chat.get(a.id).msgs.getModelsArray().filter(m => m.id.fromMe && m.t > Date.now() / 1000 - 86400);
-    if (day.some(m => m.ack < 1)) return 'an earlier message there still has no tick';
+    // messages copied over when the window was linked can lack a tick for good, so only a recent one counts
+    if (day.some(m => m.ack < 1 && m.t > Date.now() / 1000 - 900)) return 'an earlier message there still has no tick';
     const same = a.kind === 'document' ? day.some(m => m.type === 'document' && m.filename === a.name) : a.text && day.some(m => m.type === a.kind && (m.caption || m.body || '').trim() === a.text);
     return same ? 'the same message went there in the last 24 hours' : '';
   }, a);
@@ -227,7 +290,7 @@ async function attach(page, a, file) {
   const button = "() => [...document.querySelectorAll('[role=button], button')].find(b => /^Send( \\d+ selected)?$/.test(b.getAttribute('aria-label') || ''))";
   const menu = "() => [...document.querySelectorAll('footer button')].find(b => b.getAttribute('aria-label') === 'Attach')";
   const isOpen = id => require('WAWebCollections').Chat.getActive()?.id._serialized === id;
-  if ((await page.js(() => document.visibilityState)) !== 'visible') throw new Trouble('Files can only be sent while the Mac is awake and unlocked. Nothing was sent.');
+  if ((await page.js(() => document.visibilityState)) !== 'visible') throw new Trouble(`Files can only be sent while the ${HERE} is awake and unlocked. Nothing was sent.`);
   // WhatsApp reuses a preview that is still open or closing, and then sends the earlier file a second time
   await page.until(`() => !(${caption})()`, null, 10, 'an earlier file preview to close');
   await page.cdp('Page.enable');
@@ -281,4 +344,4 @@ async function about(page, text) {
   return 'Your About line is changed.';
 }
 
-module.exports = { HOME, Unsure, sleep, whatsapp, find, tag, tagged, deliver, edit, about };
+module.exports = { HOME, WINDOWS, HERE, Page, Unsure, sleep, whatsapp, find, tag, tagged, deliver, edit, about };
