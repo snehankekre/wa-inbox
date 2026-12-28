@@ -49,7 +49,9 @@ If your company manages Claude, an admin may have to allow extensions.
 
 **Updates in the Claude app:** the first time you use it each day, it checks GitHub for a new
 version, and Claude tells you if there is one. Say "update it", click Update in the window
-that opens, and start a new chat. Your settings and the shortcut stay as they are.
+that opens, and start a new chat. Your settings and the shortcut stay as they are. On
+Windows, a folder opens with the new file instead. Drag it into the Extensions page, the way
+you did the first time, and click Update.
 
 **In Claude Code** 2.1.292 or later, on a Mac:
 
@@ -142,7 +144,7 @@ The next time you send something, choose the option not to ask again.
   shows as waiting, even if you still owe them something. It can't add reactions.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.9.2 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
+- I tested version 0.9.3 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
   2026.
 - This project has no connection to WhatsApp or Meta.
 

@@ -45,10 +45,12 @@ async function update() {
   if (found.digest !== `sha256:${createHash('sha256').update(data).digest('hex')}`) throw new Trouble("The download doesn't match what GitHub lists, so nothing was opened. Try again later.");
   const file = path.join(os.homedir(), 'Downloads', `wa-inbox-${found.version}.mcpb`);
   fs.writeFileSync(file, data);
-  // Windows doesn't know what an .mcpb file is, but Claude opens one it is given. The extension runs inside Claude, so this is Claude.
-  // It must not inherit the setting that makes Claude run a script instead of opening its window.
-  if (WINDOWS) spawn(process.execPath, [file], { detached: true, stdio: 'ignore', env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined } }).unref();
-  else if (spawnSync('/usr/bin/open', ['-a', 'Claude', file]).status) throw new Trouble(`Version ${found.version} is in Downloads as ${path.basename(file)}. Double-click it, then click Update.`);
+  // Windows doesn't know what an .mcpb file is, and Claude doesn't let an extension open one in it. Show the file instead.
+  if (WINDOWS) {
+    spawn('explorer.exe', [`/select,"${file}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).on('error', () => {}).unref();
+    return `Version ${found.version} is downloaded, not installed yet. A folder is open with the file ${path.basename(file)} selected. In Claude, press Ctrl and the comma key, type "extension" in the search box, choose Extensions, drag the file into that page, and click Update. Then start a new chat.`;
+  }
+  if (spawnSync('/usr/bin/open', ['-a', 'Claude', file]).status) throw new Trouble(`Version ${found.version} is in Downloads as ${path.basename(file)}. Double-click it, then click Update.`);
   return `Version ${found.version} is open in Claude. Click Update in that window, then start a new chat. The file is also in Downloads.`;
 }
 
