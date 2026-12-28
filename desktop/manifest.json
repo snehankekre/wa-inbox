@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "wa-inbox",
   "display_name": "WhatsApp Inbox",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "description": "Ask Claude who is waiting on you in WhatsApp, what you missed, and for replies in your style.",
   "long_description": "Reads your WhatsApp messages on this computer, and sends the replies you tell it to send. Messages Claude reads become part of your conversation with Claude. This project has no connection to WhatsApp or Meta.",
   "author": { "name": "Snehan Kekre", "url": "https://snehankekre.com" },

@@ -17,6 +17,7 @@ fi
 z=.whisper/whisper-bin-x64-b5907.zip
 [ -f $z ] || curl -fsSL -o $z https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip
 [ "$(shasum -a 256 $z | cut -d ' ' -f 1)" = ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b ] || { echo "$z isn't the file it was"; exit 1; }
+[ "$(grep -c "$want" claude-code-windows/.claude-plugin/plugin.json)" = 2 ] || { echo "claude-code-windows/.claude-plugin/plugin.json isn't at version $want"; exit 1; }
 rm -rf dist && mkdir -p dist/pack
 cp desktop/*.js desktop/manifest.json desktop/icon.png LICENSE README.md "shortcut/wa-inbox message.shortcut" dist/pack/
 cp $w/build/bin/whisper-cli dist/pack/ && cp $w/LICENSE dist/pack/LICENSE-whisper.cpp

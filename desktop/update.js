@@ -10,6 +10,7 @@ const { Trouble } = require('./read.js');
 const { HOME, WINDOWS } = require('./web.js');
 
 const LATEST = 'https://api.github.com/repos/snehankekre/wa-inbox/releases/latest', SEEN = path.join(HOME, 'update.json');
+const PLUGIN = !!process.env.CLAUDE_PLUGIN_ROOT; // started by Claude Code, which updates plugins itself
 const version = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8')).version;
 
 function newer(a, b) {
@@ -28,6 +29,7 @@ async function latest() {
 
 // A line for the end of an answer, at most once a day, or nothing. It must never get in the way of the answer.
 async function notice() {
+  if (PLUGIN) return '';
   try {
     const seen = fs.existsSync(SEEN) ? JSON.parse(fs.readFileSync(SEEN, 'utf8')) : {};
     if (Date.now() - (seen.checked || 0) < 86400000) return '';
@@ -39,6 +41,7 @@ async function notice() {
 }
 
 async function update() {
+  if (PLUGIN) return 'In Claude Code, run: claude plugin update wa-inbox-windows@snehankekre. Then restart Claude Code.';
   const found = await latest();
   if (!newer(found.version, version)) return `This is the newest version, ${version}.`;
   const data = Buffer.from(await (await fetch(found.url, { signal: AbortSignal.timeout(60000) })).arrayBuffer());

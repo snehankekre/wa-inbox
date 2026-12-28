@@ -139,6 +139,20 @@ class Desktop(Inbox):
         r = subprocess.run(["node", "-e", code], env=self.env(), capture_output=True, text=True, timeout=15)
         self.assertIn("window with a code is open", r.stdout)
 
+    def test_one_copy_waits_for_the_browser_and_says_so(self):
+        home = os.path.join(self.tmp.name, "Library/Application Support/wa-inbox")
+        other = subprocess.Popen(["sleep", "30"])
+        with open(os.path.join(home, "browser.pid"), "w") as f:
+            f.write(str(other.pid))
+        code = f"const w = require({json.dumps(SEND.replace('send.js', 'web.js'))}); w.claim().then(() => console.log('mine'))"
+        p = subprocess.Popen(["node", "-e", code], env=self.env(), stdout=subprocess.PIPE, text=True)
+        time.sleep(1.5)
+        self.assertTrue(os.path.exists(os.path.join(home, "browser.wanted")))  # this is what makes the other copy let go
+        self.assertIsNone(p.poll())
+        other.kill(), other.wait()
+        self.assertEqual(p.communicate(timeout=5)[0], "mine\n")
+        self.assertFalse(os.path.exists(os.path.join(home, "browser.wanted")))
+
     def test_times(self):
         for text in ("2020-01-01 08:00", "2027-02-30 08:00", "tomorrow", "2099-01-01 08:00"):
             self.assertTrue(self.js(f't(() => s.due("{text}"))').startswith("no: "), text)

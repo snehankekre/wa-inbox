@@ -1,6 +1,19 @@
 {
   "name": "snehankekre",
   "description": "Claude Code plugins by Snehan Kekre",
-  "owner": { "name": "Snehan Kekre" },
-  "plugins": [{ "name": "wa-inbox", "source": "./", "description": "Your WhatsApp for Mac inbox in Claude Code: who is waiting on you, what you missed, and replies." }]
+  "owner": {
+    "name": "Snehan Kekre"
+  },
+  "plugins": [
+    {
+      "name": "wa-inbox",
+      "source": "./",
+      "description": "Your WhatsApp for Mac inbox in Claude Code: who is waiting on you, what you missed, and replies."
+    },
+    {
+      "name": "wa-inbox-windows",
+      "source": "./claude-code-windows",
+      "description": "The same for Windows, through WhatsApp Web. Needs Node."
+    }
+  ]
 }

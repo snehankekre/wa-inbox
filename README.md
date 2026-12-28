@@ -11,7 +11,7 @@ say so.
 > watch WhatsApp while I work
 ```
 
-It works in the Claude desktop app on a Mac or a Windows PC, and in Claude Code on a Mac.
+It works in the Claude desktop app and in Claude Code, on a Mac or a Windows PC.
 
 - **On a Mac** it reads the database WhatsApp for Mac keeps on disk, and sends texts through
   the Mac app and everything else through WhatsApp Web.
@@ -59,6 +59,16 @@ you did the first time, and click Update.
 claude plugin install wa-inbox --marketplace snehankekre/wa-inbox
 ```
 
+**In Claude Code on Windows:** the Code tab of the Claude app uses the extension you installed
+above, so there is nothing more to do. Only for Claude Code in a terminal, with
+[Node](https://nodejs.org) 22 or later:
+
+```sh
+claude plugin install wa-inbox-windows --marketplace snehankekre/wa-inbox
+```
+
+It is the same program and uses the same link to your WhatsApp.
+
 For automatic updates, run `/plugin`, open Marketplaces, choose snehankekre, and turn on
 auto-update.
 
@@ -85,7 +95,7 @@ account.
 | A voice note | Writes out what was said, in the language it was said in. Claude app only |
 | Another voice model | Say "use the large voice model" or "use the small one" to switch, and back again |
 | A draft | Reads the chat and your past messages in it, and matches your language, length, and greeting |
-| A watch | Reports new messages for you until the session ends. Claude Code only |
+| A watch | Reports new messages for you until the session ends. Claude Code on a Mac only |
 | Sending | One message, photo, or document to one chat. `@Name` tags people in a group |
 | Replying | Quotes one message from the last 7 days, which you name by some of its words |
 | Editing | Changes a message within about 15 minutes of sending it, which is WhatsApp's limit |
@@ -94,7 +104,7 @@ account.
 | Hiding a chat | Keeps it out of every answer |
 
 Claude sends when you tell it to. The Claude app also asks before it uses a tool, and you
-can choose to always allow one. Claude Code asks before every send, edit, and About change,
+can choose to always allow one. Claude Code on Windows does the same. On a Mac, Claude Code asks before every send, edit, and About change,
 and shows the chat and the text, even if you have allowed all shell commands. To turn that
 off, run `/plugin configure wa-inbox@snehankekre` and switch off "Ask before every send".
 The next time you send something, choose the option not to ask again.
@@ -146,7 +156,7 @@ The next time you send something, choose the option not to ask again.
   shows as waiting, even if you still owe them something. It can't add reactions.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.9.5 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
+- I tested version 0.9.6 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
   2026.
 - This project has no connection to WhatsApp or Meta.
 

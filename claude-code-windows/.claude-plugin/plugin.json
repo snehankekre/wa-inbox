@@ -1,0 +1,19 @@
+{
+  "name": "wa-inbox-windows",
+  "displayName": "WhatsApp Inbox for Windows",
+  "version": "0.9.6",
+  "description": "Ask Claude who is waiting on you in WhatsApp on Windows, what you missed in a group, and to draft, send or schedule a reply that sounds like you. Needs Node.",
+  "author": {
+    "name": "Snehan Kekre",
+    "url": "https://snehankekre.com"
+  },
+  "homepage": "https://github.com/snehankekre/wa-inbox",
+  "repository": "https://github.com/snehankekre/wa-inbox",
+  "license": "MIT",
+  "keywords": [
+    "whatsapp",
+    "windows",
+    "inbox"
+  ],
+  "mcpServers": "https://github.com/snehankekre/wa-inbox/releases/download/v0.9.6/wa-inbox.mcpb"
+}

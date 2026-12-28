@@ -19,7 +19,7 @@ class Page {
 
   got(text) { const m = JSON.parse(text); if (m.id) { this.waiting.get(m.id)?.(m); this.waiting.delete(m.id); } else this.events.push(m); }
 
-  gone() { this.open = false; for (const done of this.waiting.values()) done({ error: { message: 'Chrome closed the connection' } }); this.waiting.clear(); }
+  gone() { this.open = false; if (WINDOWS) fs.rmSync(BUSY, { force: true }); for (const done of this.waiting.values()) done({ error: { message: 'Chrome closed the connection' } }); this.waiting.clear(); }
 
   static async open(url) {
     const p = new Page(), ws = new WebSocket(url);
@@ -117,6 +117,27 @@ function browser() {
   return app;
 }
 
+// Chat, the Code tab and Claude Code in a terminal each run a copy of this, and two of them in one browser profile would
+// sign each other out. So one has the browser at a time, and closes it when another copy asks and it isn't working.
+const BUSY = path.join(HOME, 'browser.pid'), WANTED = path.join(HOME, 'browser.wanted');
+function holder() {
+  try {
+    const pid = Number(fs.readFileSync(BUSY, 'utf8'));
+    if (!pid || pid === process.pid) return 0;
+    process.kill(pid, 0);
+    return pid;
+  } catch (e) { return e.code === 'EPERM' ? 1 : 0; }
+}
+
+async function claim() {
+  for (const end = Date.now() + 45000; holder(); await sleep(300)) {
+    if (Date.now() > end) throw new Trouble('Another Claude window is still using WhatsApp, or waiting for its code to be scanned. Try again in a minute.');
+    fs.writeFileSync(WANTED, '');
+  }
+  fs.rmSync(WANTED, { force: true });
+  fs.writeFileSync(BUSY, String(process.pid));
+}
+
 // Everything on Windows goes through this window, so it stays open, out of sight, until it has been idle for a while.
 let kept, closing;
 const IDLE = 10 * 60000;
@@ -126,7 +147,10 @@ async function openPage(link) {
   fs.mkdirSync(path.join(PROFILE, 'Default'), { recursive: true, mode: 0o700 });
   const prefs = path.join(PROFILE, 'Default/Preferences'); // attaching a file finds WhatsApp's buttons by their English names
   if (!fs.existsSync(prefs)) fs.writeFileSync(prefs, JSON.stringify({ intl: { accept_languages: 'en-US,en', selected_languages: 'en-US,en' } }));
-  if (WINDOWS) return Page.start(app, [...args, `--window-position=${link ? '60,40' : '-32000,-32000'}`, 'https://web.whatsapp.com']);
+  if (WINDOWS) {
+    await claim();
+    return Page.start(app, [...args, `--window-position=${link ? '60,40' : '-32000,-32000'}`, 'https://web.whatsapp.com']);
+  }
   if (await pageUrl()) throw new Trouble('Another WhatsApp send is still running. Try again in a few seconds.');
   fs.rmSync(PORT, { force: true });
   spawnSync('/usr/bin/open', [link ? '-na' : '-gna', app, '--args', '--remote-debugging-port=0', ...args, 'https://web.whatsapp.com']);
@@ -137,7 +161,7 @@ async function openPage(link) {
 
 async function session(work, link) {
   if (!link && !fs.existsSync(LINKED)) throw new Trouble('This needs WhatsApp Web, which isn\'t linked yet. Use set_up with the step "chrome".');
-  clearTimeout(closing);
+  clearInterval(closing);
   if (link && kept) { await kept.cdp('Browser.close').catch(() => {}); kept = null; await sleep(1500); }
   if (kept?.open && await kept.js(state).catch(() => '') === 'ready') {
     try { return await work(kept); } finally { rest(); }
@@ -167,7 +191,7 @@ async function session(work, link) {
     if (WINDOWS && ready) {
       if (link) await moveTo(page, { left: -32000, top: -32000 }).catch(() => {});
       kept = page;
-      rest(link ? 3 * IDLE : IDLE); // a new link is still receiving older messages
+      if (link) rest(3 * IDLE, 180000); else rest(); // a new link is still receiving older messages, and closing it would end that
     } else await page.cdp('Browser.close').catch(() => {});
   }
 }
@@ -177,8 +201,15 @@ async function moveTo(page, bounds) {
   await page.cdp('Browser.setWindowBounds', { windowId, bounds });
 }
 
-function rest(wait = IDLE) {
-  closing = setTimeout(() => { const page = kept; kept = null; page?.cdp('Browser.close').catch(() => {}); }, wait);
+function rest(wait = IDLE, hold = 0) {
+  const end = Date.now() + wait, free = Date.now() + hold;
+  closing = setInterval(() => {
+    if (Date.now() < end && (Date.now() < free || !fs.existsSync(WANTED))) return;
+    clearInterval(closing);
+    const page = kept;
+    kept = null;
+    page?.cdp('Browser.close').catch(() => {});
+  }, 500);
   closing.unref();
 }
 
@@ -348,4 +379,4 @@ async function about(page, text) {
   return 'Your About line is changed.';
 }
 
-module.exports = { HOME, WINDOWS, HERE, Page, Unsure, sleep, whatsapp, find, tag, tagged, deliver, edit, about };
+module.exports = { HOME, WINDOWS, HERE, claim, Page, Unsure, sleep, whatsapp, find, tag, tagged, deliver, edit, about };
