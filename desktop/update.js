@@ -1,7 +1,7 @@
 // The Claude app doesn't update an extension that was installed from a file. This looks for a newer release on GitHub once
 // a day, and on request downloads it and opens it in Claude, where the person clicks Update. It never replaces its own
 // code: that click is what stands between a hijacked GitHub account and everyone's WhatsApp.
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -45,8 +45,9 @@ async function update() {
   if (found.digest !== `sha256:${createHash('sha256').update(data).digest('hex')}`) throw new Trouble("The download doesn't match what GitHub lists, so nothing was opened. Try again later.");
   const file = path.join(os.homedir(), 'Downloads', `wa-inbox-${found.version}.mcpb`);
   fs.writeFileSync(file, data);
-  const open = WINDOWS ? spawnSync('powershell.exe', ['-NoProfile', '-Command', `Start-Process -LiteralPath '${file.replaceAll("'", "''")}'`], { windowsHide: true }) : spawnSync('/usr/bin/open', ['-a', 'Claude', file]);
-  if (open.status) throw new Trouble(`Version ${found.version} is in Downloads as ${path.basename(file)}. Double-click it, then click Update.`);
+  // Windows doesn't know what an .mcpb file is, but Claude opens one it is given. The extension runs inside Claude, so this is Claude.
+  if (WINDOWS) spawn(process.execPath, [file], { detached: true, stdio: 'ignore' }).unref();
+  else if (spawnSync('/usr/bin/open', ['-a', 'Claude', file]).status) throw new Trouble(`Version ${found.version} is in Downloads as ${path.basename(file)}. Double-click it, then click Update.`);
   return `Version ${found.version} is open in Claude. Click Update in that window, then start a new chat. The file is also in Downloads.`;
 }
 

@@ -7,9 +7,12 @@ const path = require('node:path');
 const { Trouble, NOTICE, WEB, attachments } = require('./read.js');
 const { HOME, HERE, WINDOWS } = require('./web.js');
 
-const WHISPER = path.join(__dirname, WINDOWS ? 'windows/whisper-cli.exe' : 'whisper-cli'), MODEL = path.join(HOME, 'ggml-large-v3-turbo-q5_0.bin'), PART = `${MODEL}.part`, PID = path.join(HOME, 'download.pid');
-const URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin';
-const SIZE = 574041195, SHA = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2';
+// A Mac's graphics chip runs the large model in seconds. On a PC's processor it took over a minute for each half minute
+// of sound, so Windows gets the small one, which makes a few more mistakes.
+const [NAME, SIZE, SHA] = WINDOWS ? ['ggml-small-q5_1.bin', 190085487, 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb']
+  : ['ggml-large-v3-turbo-q5_0.bin', 574041195, '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'];
+const WHISPER = path.join(__dirname, WINDOWS ? 'windows/whisper-cli.exe' : 'whisper-cli'), MODEL = path.join(HOME, NAME), PART = `${MODEL}.part`, PID = path.join(HOME, 'download.pid');
+const URL = `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${NAME}`, MB = `${Math.round(SIZE / 1e6)} MB`;
 const MOST = 5, ROOM = 900000; // the Claude app refuses an answer over about 1 MB, so the pictures share this many characters
 
 const run = (command, args) => spawnSync(command, args, { encoding: 'utf8', timeout: 200000, maxBuffer: 2 ** 26, windowsHide: true });
@@ -27,12 +30,12 @@ async function picture({ file, key, chat }, folder, room) {
 
 const untimed = text => text.split('\n').map(l => l.replace(/^\[[\d:.]+ --> [\d:.]+\]/, '').trim()).filter(Boolean).join(' ');
 
-async function words({ file, key, chat }, folder) {
+async function words({ file, key, chat }, folder, language) {
   const wav = path.join(folder, 'note.wav');
   if (WEB) fs.writeFileSync(wav, Buffer.from(await require('./webread.js').media(key, chat.jid), 'base64'));
   else if (run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', file, wav]).status) throw new Trouble("macOS couldn't open this voice note.");
   if (!WINDOWS) fs.chmodSync(WHISPER, 0o700); // the Claude app unpacks every file without permission to run
-  const r = run(WHISPER, ['-m', MODEL, '-f', wav, '-l', 'auto', '-np', '-t', String(Math.min(8, os.cpus().length))]); // not -nt: without timestamps it skips parts of long notes
+  const r = run(WHISPER, ['-m', MODEL, '-f', wav, '-l', language, '-np', '-t', String(Math.min(8, os.cpus().length))]); // not -nt: without timestamps it skips parts of long notes
   if (WINDOWS && r.status === 0xC0000135) throw new Trouble('Voice notes need Microsoft\'s Visual C++ package, which this PC doesn\'t have. Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe and try again.');
   if (r.status !== 0) throw new Trouble(r.error?.code === 'ETIMEDOUT' ? 'This voice note is too long to write out.' : "The voice note couldn't be written out.");
   return untimed(r.stdout) || '(no words heard)';
@@ -42,10 +45,11 @@ const appleChip = () => { if (!WINDOWS && process.arch !== 'arm64') throw new Tr
 
 function voiceReady() {
   appleChip();
-  if (!fs.existsSync(MODEL)) throw new Trouble(`Voice notes need a one-time 574 MB download, a speech model that runs on this ${HERE}. Ask the user if that is OK, then run set_up with the step "voice".`);
+  if (!fs.existsSync(MODEL)) throw new Trouble(`Voice notes need a one-time ${MB} download, a speech model that runs on this ${HERE}. Ask the user if that is OK, then run set_up with the step "voice".`);
 }
 
-async function open(numbers) {
+async function open(numbers, language = 'auto') {
+  if (!/^(auto|[a-z]{2})$/.test(language)) throw new Trouble('Write the language as two letters, such as en, id or ru.');
   if (!Array.isArray(numbers) || !numbers.length || numbers.length > MOST || !numbers.every(Number.isInteger)) throw new Trouble(`Give 1 to ${MOST} numbers, as in [photo 123].`);
   const found = await attachments(numbers), pictures = found.filter(m => m.kind === 1).length, content = [{ type: 'text', text: NOTICE }];
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-inbox-'));
@@ -55,7 +59,7 @@ async function open(numbers) {
       try {
         if (!WEB && !m.file) throw new Trouble("It isn't on this Mac yet. Open it once in WhatsApp, then ask again.");
         if (m.kind === 1) content.push({ type: 'text', text: about }, await picture(m, folder, ROOM / pictures));
-        else { voiceReady(); content.push({ type: 'text', text: `${about}\n  Written out by software, so names and numbers may be wrong: ${await words(m, folder)}` }); }
+        else { voiceReady(); content.push({ type: 'text', text: `${about}\n  Written out by software, so names and numbers may be wrong: ${await words(m, folder, language)}` }); }
       } catch (e) {
         if (!(e instanceof Trouble)) throw e;
         content.push({ type: 'text', text: `${about}\n  Can't open it: ${e.message}` });
@@ -105,7 +109,7 @@ function setUpVoice() {
   const job = startDownload();
   fs.writeFileSync(PID, String(job.pid));
   job.unref();
-  return `${part?.size ? `The download had stopped at ${done} and is going again` : 'Downloading 574 MB'}. It takes a few minutes, and goes on if the Claude app is closed. Then ask for the voice note again.`;
+  return `${part?.size ? `The download had stopped at ${done} and is going again` : `Downloading ${MB}`}. It takes a few minutes, and goes on if the Claude app is closed. Then ask for the voice note again.`;
 }
 
-module.exports = { open, setUpVoice, untimed, DOWNLOAD };
+module.exports = { MB, open, setUpVoice, untimed, DOWNLOAD };
