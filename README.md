@@ -85,12 +85,14 @@ account.
 | A photo | Looks at it, so you can ask what a slip, a screenshot, or a picture says |
 | A voice note | Writes out what was said, in the language it was said in. Claude app only |
 | Another voice model | Say "use the large voice model" or "use the small one" to switch, and back again |
+| Searching | Finds messages with the words you give, in every chat |
 | A draft | Reads the chat and your past messages in it, and matches your language, length, and greeting |
 | A watch | Reports new messages for you until the session ends. Claude Code on a Mac only |
 | Sending | One message, photo, or document to one chat. `@Name` tags people in a group |
 | Replying | Quotes one message from the last 7 days, which you name by some of its words |
 | Editing | Changes a message within about 15 minutes of sending it, which is WhatsApp's limit |
-| Scheduling | Sends at a set time, if the Mac is on and awake. A message more than an hour late is dropped, and you get a notification. The Claude app can schedule only texts. On Windows, the Claude app has to be open at that time |
+| Scheduling | Sends at a set time, if the Mac is on and awake. A message more than an hour late is dropped, and you get a notification. The Claude app can schedule only texts, and on a Mac only without tags. On Windows, Claude has to be running at that time, and there is no notification |
+| Your scheduled messages | Lists what is waiting and what didn't go out, and cancels one |
 | Your About line | Changes it, and clears its emoji and expiry |
 | Hiding a chat | Keeps it out of every answer |
 

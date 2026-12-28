@@ -24,17 +24,41 @@ Your Mac asks if Claude can access data from other apps. Click **Allow**.
 A window from the Shortcuts app opens. Click **Add Shortcut**, and ask Claude to send the message again. When your
 Mac asks for permission, choose **Always Allow**.
 
-## Now ask it something
+## Everything you can ask
 
-- What did I miss in my groups today?
-- What does the last voice note from Ann say?
-- Draft a reply to Ann that sounds like me.
-- Send it tomorrow at 9.
+| What | Type something like |
+|---|---|
+| **Find out** | |
+| Who you owe an answer | Who am I keeping waiting on WhatsApp? |
+| What you missed | What did I miss in my groups today? |
+| One chat | What did Ann and I agree last week? |
+| Something someone sent | Search WhatsApp for the word invoice |
+| A photo or screenshot | What does the payment slip Ann sent say? |
+| A voice note, in any language | What does Ann's last voice note say, in English? |
+| **Answer** | |
+| A draft in your style | Draft a reply to Ann that sounds like me |
+| Send it | Send it |
+| Send it later | Send it tomorrow at 9 |
+| Tag someone in a group | Tell the Sales group the file is ready, and tag Bob |
+| Reply to one message | Reply to Ann's message about the invoice and say it's paid |
+| Send a file or photo | Send the file plan.pdf in my Downloads folder to Ann |
+| Fix a message you just sent | Change my last message to Ann to say 3 pm |
+| **Settings** | |
+| See or cancel what is scheduled | What is scheduled? Cancel the one to Ann |
+| Your About line | Change my WhatsApp About to On holiday until Monday |
+| Keep a chat private | Hide my chat with Ann from Claude |
+| Save space on your Mac, with a few more mistakes in voice notes | Use the small voice model |
 
-It only sends a message when you tell it to.
+Good to know:
 
-The first time you ask about a voice note, Claude asks to download something. Say yes, wait a few minutes, and ask
-again. To tag people, reply to one message or send files, Claude also asks you to scan a code with your phone.
+- It only sends a message when you tell it to. It can see reactions but can't add one.
+- **Voice notes:** the first time, Claude asks to download something. Say yes, wait a few minutes, and ask again.
+- **Sending later:** the Mac has to be on and awake. Claude can be closed. Only plain texts can wait, so send files,
+  tags and replies to one message right away.
+- A message more than an hour late isn't sent. Your Mac tells you.
+- Changing a message works for about 15 minutes after you sent it, which is WhatsApp's limit.
+- Tags, replies to one message, files, changing a message and the About line need Google Chrome. The first time, Claude
+  asks you to scan a code with your phone.
 
 ## If something goes wrong
 

@@ -47,17 +47,40 @@ the phone at the code. On Android, Linked devices is in the menu with the three 
 The window then disappears. That is normal. Leave Claude open for a few minutes while your older messages
 arrive.
 
-## Now ask it something
+## Everything you can ask
 
-- Who am I keeping waiting on WhatsApp?
-- What did I miss in my groups today?
-- What does the last voice note from Ann say?
-- Draft a reply to Ann that sounds like me.
+| What | Type something like |
+|---|---|
+| **Find out** | |
+| Who you owe an answer | Who am I keeping waiting on WhatsApp? |
+| What you missed | What did I miss in my groups today? |
+| One chat | What did Ann and I agree last week? |
+| Something someone sent | Search WhatsApp for the word invoice |
+| A photo or screenshot | What does the payment slip Ann sent say? |
+| A voice note, in any language | What does Ann's last voice note say, in English? |
+| **Answer** | |
+| A draft in your style | Draft a reply to Ann that sounds like me |
+| Send it | Send it |
+| Send it later | Send it tomorrow at 9 |
+| Tag someone in a group | Tell the Sales group the file is ready, and tag Bob |
+| Reply to one message | Reply to Ann's message about the invoice and say it's paid |
+| Send a file or photo | Send the file plan.pdf in my Downloads folder to Ann |
+| Fix a message you just sent | Change my last message to Ann to say 3 pm |
+| **Settings** | |
+| See or cancel what is scheduled | What is scheduled? Cancel the one to Ann |
+| Your About line | Change my WhatsApp About to On holiday until Monday |
+| Keep a chat private | Hide my chat with Ann from Claude |
+| Better voice note text | Use the large voice model |
 
-It only sends a message when you tell it to.
+Good to know:
 
-The first time you ask about a voice note, Claude asks to download something. Say yes, wait a minute, and ask
-again.
+- It only sends a message when you tell it to. It can see reactions but can't add one.
+- **Voice notes:** the first time, Claude asks to download something. Say yes, wait a minute, and ask again.
+- **Sending later:** the PC has to be on and awake, and Claude has to be running. Closing the window is fine, quitting
+  Claude isn't. Only texts can wait, so send files and replies to one message right away.
+- A message more than an hour late isn't sent. Ask "what is scheduled?" to see it.
+- Changing a message works for about 15 minutes after you sent it, which is WhatsApp's limit.
+- The large voice model makes fewer mistakes but is slow on most PCs. "Use the small voice model" switches back.
 
 ## If something goes wrong
 
