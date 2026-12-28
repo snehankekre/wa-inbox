@@ -1,0 +1,21 @@
+{
+  "manifest_version": "0.3",
+  "name": "wa-inbox",
+  "display_name": "WhatsApp Inbox",
+  "version": "0.3.0",
+  "description": "Ask Claude who is waiting on you in WhatsApp, what you missed, and for replies in your style.",
+  "long_description": "Reads the messages WhatsApp for Mac keeps on this computer, and sends the replies you tell it to send. Messages Claude reads become part of your conversation with Claude. This project has no connection to WhatsApp or Meta.",
+  "author": { "name": "Snehan Kekre", "url": "https://snehankekre.com" },
+  "repository": { "type": "git", "url": "https://github.com/snehankekre/wa-inbox.git" },
+  "homepage": "https://github.com/snehankekre/wa-inbox",
+  "support": "https://github.com/snehankekre/wa-inbox/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "index.js",
+    "mcp_config": { "command": "node", "args": ["${__dirname}/index.js"] }
+  },
+  "compatibility": { "platforms": ["darwin"] },
+  "license": "MIT",
+  "keywords": ["whatsapp", "macos", "inbox"]
+}
