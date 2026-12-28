@@ -132,6 +132,8 @@ The next time you send something, choose the option not to ask again.
 
 - On Windows, it has the messages WhatsApp copies over when you link it, which can leave out
   the oldest ones.
+- On Windows, WhatsApp's servers drop photos and voice notes after about two weeks. It then
+  asks your phone to send them again, which works if the phone is online and still has them.
 - WhatsApp has no public API for a personal account. This depends on how the Mac
   app stores data and how WhatsApp Web is built, and an update can break either part.
 - Shortcuts says the send action "won't be supported in future versions". If Apple removes
@@ -144,7 +146,7 @@ The next time you send something, choose the option not to ask again.
   shows as waiting, even if you still owe them something. It can't add reactions.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.9.4 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
+- I tested version 0.9.5 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
   2026.
 - This project has no connection to WhatsApp or Meta.
 

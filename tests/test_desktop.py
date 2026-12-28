@@ -132,6 +132,13 @@ class Desktop(Inbox):
         r = subprocess.run(["node", "-e", f"const u = require({json.dumps(SEND.replace('send.js', 'update.js'))}); console.log(JSON.stringify([['0.10.0','0.9.0'],['0.6.0','0.6.0'],['v1.0.0','0.9.9'],['0.5.9','0.6.0']].map(([a, b]) => u.newer(a, b))))"], env=self.env(), capture_output=True, text=True)
         self.assertEqual(json.loads(r.stdout), [True, False, True, False])
 
+    def test_a_question_does_not_wait_behind_the_code(self):
+        # spawnSync is replaced first, so no browser opens
+        code = f"""require('child_process').spawnSync = () => ({{ status: 1 }}); const w = require({json.dumps(SEND.replace('send.js', 'web.js'))});
+            w.whatsapp(() => {{}}, true).catch(() => {{}}); w.whatsapp(() => 1).catch(e => {{ console.log(e.message); process.exit(0); }});"""
+        r = subprocess.run(["node", "-e", code], env=self.env(), capture_output=True, text=True, timeout=15)
+        self.assertIn("window with a code is open", r.stdout)
+
     def test_times(self):
         for text in ("2020-01-01 08:00", "2027-02-30 08:00", "tomorrow", "2099-01-01 08:00"):
             self.assertTrue(self.js(f't(() => s.due("{text}"))').startswith("no: "), text)

@@ -98,10 +98,12 @@ function state() {
   return location.pathname.startsWith('/login') || document.querySelector('canvas') ? 'unlinked' : 'loading';
 }
 
-let queue = Promise.resolve();
+let queue = Promise.resolve(), linking = false;
 // Run work(page) with WhatsApp Web connected and its names loaded. One at a time. Chrome is closed at the end.
 function whatsapp(work, link = false) {
-  const turn = queue.then(() => session(work, link));
+  if (linking) return Promise.reject(new Trouble('A browser window with a code is open and waiting. On the phone: WhatsApp > Settings > Linked devices > Link a device, and scan it. Ask again once the window has gone.'));
+  linking = link;
+  const turn = queue.then(() => session(work, link)).finally(() => { if (link) linking = false; });
   queue = turn.catch(() => {});
   return turn;
 }
@@ -124,7 +126,7 @@ async function openPage(link) {
   fs.mkdirSync(path.join(PROFILE, 'Default'), { recursive: true, mode: 0o700 });
   const prefs = path.join(PROFILE, 'Default/Preferences'); // attaching a file finds WhatsApp's buttons by their English names
   if (!fs.existsSync(prefs)) fs.writeFileSync(prefs, JSON.stringify({ intl: { accept_languages: 'en-US,en', selected_languages: 'en-US,en' } }));
-  if (WINDOWS) return Page.start(app, [...args, ...(link ? [] : ['--window-position=-32000,-32000']), 'https://web.whatsapp.com']);
+  if (WINDOWS) return Page.start(app, [...args, `--window-position=${link ? '60,40' : '-32000,-32000'}`, 'https://web.whatsapp.com']);
   if (await pageUrl()) throw new Trouble('Another WhatsApp send is still running. Try again in a few seconds.');
   fs.rmSync(PORT, { force: true });
   spawnSync('/usr/bin/open', [link ? '-na' : '-gna', app, '--args', '--remote-debugging-port=0', ...args, 'https://web.whatsapp.com']);
@@ -144,6 +146,8 @@ async function session(work, link) {
   const page = await openPage(link);
   let ready = false;
   try {
+    // the browser remembers that this window was out of sight, so put it back where the person can see the code
+    if (link && WINDOWS) await moveTo(page, { left: 60, top: 40, width: 1000, height: 720 });
     if (link) await page.cdp('Page.bringToFront');
     for (const start = Date.now(); ; await sleep(500)) {
       const now = await page.js(state).catch(() => 'loading'); // the page reloads while it links
@@ -161,16 +165,16 @@ async function session(work, link) {
     return await work(page);
   } finally {
     if (WINDOWS && ready) {
-      if (link) await outOfSight(page).catch(() => {});
+      if (link) await moveTo(page, { left: -32000, top: -32000 }).catch(() => {});
       kept = page;
       rest(link ? 3 * IDLE : IDLE); // a new link is still receiving older messages
     } else await page.cdp('Browser.close').catch(() => {});
   }
 }
 
-async function outOfSight(page) {
+async function moveTo(page, bounds) {
   const { windowId } = await page.cdp('Browser.getWindowForTarget', { targetId: page.target });
-  await page.cdp('Browser.setWindowBounds', { windowId, bounds: { left: -32000, top: -32000 } });
+  await page.cdp('Browser.setWindowBounds', { windowId, bounds });
 }
 
 function rest(wait = IDLE) {

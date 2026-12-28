@@ -110,8 +110,20 @@ const media = (key, chat, room) => web.whatsapp(page => page.js(async a => {
   const any = new Proxy(function () {}, { get: (t, k) => (k === 'then' ? undefined : any), apply: () => any }); // the performance logger it asks for
   const base64 = bytes => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
   try {
-    const data = await require('WAWebDownloadManager').downloadManager.downloadAndMaybeDecrypt({ directPath: m.directPath, encFilehash: m.encFilehash, filehash: m.filehash, mediaKey: m.mediaKey,
+    const inTime = (work, seconds) => Promise.race([work, new Promise((ok, no) => setTimeout(() => no(new Error('it is taking too long, so try again in a minute')), seconds * 1000))]);
+    const fetchIt = () => require('WAWebDownloadManager').downloadManager.downloadAndMaybeDecrypt({ directPath: m.directPath, encFilehash: m.encFilehash, filehash: m.filehash, mediaKey: m.mediaKey,
       mediaKeyTimestamp: m.mediaKeyTimestamp, type: m.type, mimetype: m.mimetype, signal: new AbortController().signal, downloadQpl: any, downloadOrigin: undefined, partialVideoOpts: undefined, progressiveJpegOpts: undefined });
+    const data = await inTime(fetchIt(), 60).catch(async e => {
+      if (!/40[34]|410|not.?found/i.test(`${e.name} ${e.message} ${e.status || ''}`)) throw e;
+      // WhatsApp's servers drop files after a few weeks. This asks the phone to send it again, as clicking on it would.
+      await inTime(m.downloadMedia({ downloadEvenIfExpensive: true, rmrReason: 1 }), 10).catch(() => {});
+      for (const end = Date.now() + 40000; Date.now() < end;) { // it can take the phone a while
+        await new Promise(r => setTimeout(r, 3000));
+        const again = await inTime(fetchIt(), 15).catch(() => null);
+        if (again) return again;
+      }
+      throw new Error("it is no longer on WhatsApp's servers, and the phone hasn't sent it again yet. With the phone on and online, try again in a few minutes");
+    });
     if (m.type === 'image') {
       const photo = await createImageBitmap(new Blob([data]));
       for (const pixels of [1568, 1200, 900, 600]) {
@@ -128,7 +140,7 @@ const media = (key, chat, room) => web.whatsapp(page => page.js(async a => {
     wav.setUint32(24, 16000, true); wav.setUint32(28, 32000, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true); word(36, 'data'); wav.setUint32(40, sound.length * 2, true);
     sound.forEach((x, i) => wav.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true));
     return { data: base64(new Uint8Array(wav.buffer)) };
-  } catch (e) { return { problem: `WhatsApp couldn't fetch it (${String(e.message || e).slice(0, 100)}).` }; }
+  } catch (e) { return { problem: `WhatsApp couldn't fetch it (${String(e.message || e).slice(0, 220)}).` }; }
 }, { key, chat, room })).then(r => { if (r.problem) throw new Trouble(r.problem); return r.data; });
 
 module.exports = { connect, media };
