@@ -23,7 +23,7 @@ class Inbox(unittest.TestCase):
             create table ZWACHATSESSION (Z_PK integer primary key, ZPARTNERNAME, ZCONTACTJID, ZARCHIVED, ZHIDDEN, ZREMOVED, ZUNREADCOUNT, ZLASTMESSAGEDATE);
             create table ZWAMESSAGE (Z_PK integer primary key, ZCHATSESSION, ZMESSAGEDATE, ZISFROMME, ZMESSAGETYPE, ZTEXT, ZPUSHNAME, ZGROUPMEMBER, ZMEDIAITEM, ZSTANZAID, ZTOJID);
             create table ZWAGROUPMEMBER (Z_PK integer primary key, ZMEMBERJID, ZCONTACTNAME);
-            create table ZWAMEDIAITEM (Z_PK integer primary key, ZTITLE, ZMETADATA);""")
+            create table ZWAMEDIAITEM (Z_PK integer primary key, ZTITLE, ZMETADATA, ZMEDIALOCALPATH);""")
         lid = sqlite3.connect(os.path.join(self.tmp.name, "LID.sqlite"))
         lid.executescript(f"""create table ZWAPHONENUMBERLIDPAIR (ZLID, ZPHONENUMBER); create table ZWAZACCOUNT (ZIDENTIFIER, ZPHONENUMBER);
             insert into ZWAZACCOUNT values ('999000111222@lid', '{ME}@s.whatsapp.net');""")
@@ -35,13 +35,14 @@ class Inbox(unittest.TestCase):
         self.db.commit()
         self.now = time.time() - 978307200
 
-    def say(self, chat, text, mine=0, ago=60, kind=0, member=None, title=None, meta=None, stanza=None):
+    def say(self, chat, text, mine=0, ago=60, kind=0, member=None, title=None, meta=None, stanza=None, file=None):
         ts = self.now - ago
-        item = self.db.execute("insert into ZWAMEDIAITEM (ZTITLE, ZMETADATA) values (?,?)", (title, meta)).lastrowid if title or meta else None
+        item = self.db.execute("insert into ZWAMEDIAITEM (ZTITLE, ZMETADATA, ZMEDIALOCALPATH) values (?,?,?)", (title, meta, file)).lastrowid if title or meta or file else None
         self.db.execute("insert into ZWAMESSAGE (ZCHATSESSION,ZMESSAGEDATE,ZISFROMME,ZMESSAGETYPE,ZTEXT,ZGROUPMEMBER,ZMEDIAITEM,ZSTANZAID,ZTOJID) values (?,?,?,?,?,?,?,?,?)",
                         (chat, ts, mine, kind, text, member, item, stanza, None if mine else f"{ME}@s.whatsapp.net"))
         self.db.execute("update ZWACHATSESSION set ZLASTMESSAGEDATE = max(ZLASTMESSAGEDATE, ?) where Z_PK = ?", (ts, chat))
         self.db.commit()
+        return self.db.execute("select max(Z_PK) from ZWAMESSAGE").fetchone()[0]
 
     def env(self):
         return dict(os.environ, WA_INBOX_SRC=self.tmp.name, WA_INBOX_HIDDEN=os.path.join(self.tmp.name, "conf", "hidden"))
@@ -104,6 +105,26 @@ class Inbox(unittest.TestCase):
         self.assertIn("Ann: [document] plan.pdf\n      for Friday", out)
         self.assertNotIn("plan.pdf", self.run_it("read", "Ann", "--mine"))
         self.assertIn("Ann [chat 1]", self.run_it("read", "+1 555 000 0002"))
+
+    def attach(self, name, data):
+        os.makedirs(os.path.join(self.tmp.name, "Message", "Media"), exist_ok=True)
+        with open(os.path.join(self.tmp.name, "Message", "Media", name), "wb") as f:
+            f.write(data)
+        return "Media/" + name
+
+    def test_photos_and_voice_notes_show_their_number(self):
+        photo, note = self.say(1, "the view", kind=1), self.say(1, None, kind=3)
+        out = self.run_it("read", "Ann")
+        self.assertIn(f"[photo {photo}] the view", out)
+        self.assertIn(f"[voice note {note}]", out)
+
+    def test_file_says_where_a_photo_is(self):
+        here, missing, text = self.say(1, "", kind=1, file=self.attach("a.jpg", b"x")), self.say(1, "", kind=1, file="Media/gone.jpg"), self.say(1, "hi")
+        self.assertTrue(self.run_it("file", str(here)).strip().endswith("Message/Media/a.jpg"))
+        self.assertIn("isn't on this Mac yet", self.run_it("file", str(missing), fails=True))
+        self.assertIn("No photo or voice note", self.run_it("file", str(text), fails=True))
+        self.run_it("hide", "Ann")
+        self.assertIn("No photo or voice note", self.run_it("file", str(here), fails=True))
 
     def test_name_must_match_one_chat(self):
         self.assertIn("Bob [chat 2]", self.run_it("read", "bob"))

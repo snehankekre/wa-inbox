@@ -1,0 +1,92 @@
+// Opens the photos and voice notes that read.js lists with a number. A photo goes to Claude as a picture. Claude can't
+// hear, so a voice note is turned into text here, by whisper.cpp, which build.sh compiles into the extension.
+const { spawn, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { Trouble, NOTICE, attachments } = require('./read.js');
+const { HOME } = require('./web.js');
+
+const WHISPER = path.join(__dirname, 'whisper-cli'), MODEL = path.join(HOME, 'ggml-large-v3-turbo-q5_0.bin'), PART = `${MODEL}.part`, PID = path.join(HOME, 'download.pid');
+const URL = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin';
+const SIZE = 574041195, SHA = '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2';
+const MOST = 5, ROOM = 900000; // the Claude app refuses an answer over about 1 MB, so the pictures share this many characters
+
+const run = (command, args) => spawnSync(command, args, { encoding: 'utf8', timeout: 200000, maxBuffer: 2 ** 26 });
+
+function picture(file, folder, room) {
+  const out = path.join(folder, 'photo.jpg');
+  for (const pixels of [1568, 1200, 900, 600]) {
+    if (run('/usr/bin/sips', ['-Z', pixels, '-s', 'format', 'jpeg', '-s', 'formatOptions', '75', file, '--out', out]).status) break;
+    const data = fs.readFileSync(out).toString('base64');
+    if (data.length <= room) return { type: 'image', data, mimeType: 'image/jpeg' };
+  }
+  throw new Trouble("macOS couldn't open this photo.");
+}
+
+const untimed = text => text.split('\n').map(l => l.replace(/^\[[\d:.]+ --> [\d:.]+\]/, '').trim()).filter(Boolean).join(' ');
+
+function words(file, folder) {
+  const wav = path.join(folder, 'note.wav');
+  if (run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', file, wav]).status) throw new Trouble("macOS couldn't open this voice note.");
+  fs.chmodSync(WHISPER, 0o700); // the Claude app unpacks every file without permission to run
+  const r = run(WHISPER, ['-m', MODEL, '-f', wav, '-l', 'auto', '-np']); // not -nt: without timestamps it skips parts of long notes
+  if (r.status !== 0) throw new Trouble(r.error?.code === 'ETIMEDOUT' ? 'This voice note is too long to write out.' : "The voice note couldn't be written out.");
+  return untimed(r.stdout) || '(no words heard)';
+}
+
+const appleChip = () => { if (process.arch !== 'arm64') throw new Trouble('Voice notes need a Mac with an Apple chip (M1 or later).'); };
+
+function voiceReady() {
+  appleChip();
+  if (!fs.existsSync(MODEL)) throw new Trouble('Voice notes need a one-time 574 MB download, a speech model that runs on this Mac. Ask the user if that is OK, then run set_up with the step "voice".');
+}
+
+function open(numbers) {
+  if (!Array.isArray(numbers) || !numbers.length || numbers.length > MOST || !numbers.every(Number.isInteger)) throw new Trouble(`Give 1 to ${MOST} numbers, as in [photo 123].`);
+  const found = attachments(numbers), pictures = found.filter(m => m.kind === 1).length, content = [{ type: 'text', text: NOTICE }];
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-inbox-'));
+  try {
+    for (const m of found) {
+      const about = `${m.chat.name}, ${m.when}, ${m.who}: ${m.body}`;
+      try {
+        if (!m.file) throw new Trouble("It isn't on this Mac yet. Open it once in WhatsApp, then ask again.");
+        if (m.kind === 1) content.push({ type: 'text', text: about }, picture(m.file, folder, ROOM / pictures));
+        else { voiceReady(); content.push({ type: 'text', text: `${about}\n  Written out by software, so names and numbers may be wrong: ${words(m.file, folder)}` }); }
+      } catch (e) {
+        if (!(e instanceof Trouble)) throw e;
+        content.push({ type: 'text', text: `${about}\n  Can't open it: ${e.message}` });
+      }
+    }
+  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+  return { content };
+}
+
+// Runs by itself, so it goes on if the Claude app is closed. A connection that stalls is dropped, and the next try carries
+// on from there.
+const DOWNLOAD = `for try in $(seq 60); do
+  [ "$(stat -f %z "$1.part" 2>/dev/null)" = "$3" ] && break
+  curl -fsSL -C - --connect-timeout 15 --speed-time 15 --speed-limit 5000 -o "$1.part" "$2" && break
+  sleep 5
+done
+[ "$(stat -f %z "$1.part" 2>/dev/null)" = "$3" ] || exit 1
+if [ "$(shasum -a 256 "$1.part" | cut -d ' ' -f 1)" = "$4" ]; then mv "$1.part" "$1"; else rm "$1.part"; fi`;
+
+// Two downloads writing to one file would ruin it. macOS reuses process numbers, so look at what the process is running.
+function downloading() {
+  try { return run('/bin/ps', ['-ww', '-o', 'command=', '-p', String(Number(fs.readFileSync(PID, 'utf8')))]).stdout.includes(MODEL); } catch { return false; }
+}
+
+function setUpVoice() {
+  if (fs.existsSync(MODEL)) return 'Voice notes are ready.';
+  appleChip();
+  const part = fs.statSync(PART, { throwIfNoEntry: false }), done = `${Math.floor((part?.size || 0) / SIZE * 100)}%`;
+  if (downloading()) return `Still downloading, ${done} done. Try the voice note again in a few minutes.`;
+  fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
+  const job = spawn('/bin/sh', ['-c', DOWNLOAD, 'sh', MODEL, URL, String(SIZE), SHA], { detached: true, stdio: 'ignore' });
+  fs.writeFileSync(PID, String(job.pid));
+  job.unref();
+  return `${part?.size ? `The download had stopped at ${done} and is going again` : 'Downloading 574 MB'}. It takes a few minutes, and goes on if the Claude app is closed. Then ask for the voice note again.`;
+}
+
+module.exports = { open, setUpVoice, untimed, DOWNLOAD };

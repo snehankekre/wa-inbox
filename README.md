@@ -13,8 +13,8 @@ say so.
 
 It works in the Claude desktop app and in Claude Code. It reads the database WhatsApp for
 Mac keeps on disk, and sends texts through the Mac app and everything else through WhatsApp
-Web. The Claude app version uses only what is already on a Mac. The Claude Code version is
-two Python scripts with no dependencies.
+Web. The Claude app version needs nothing else installed, and downloads a speech model if you
+want voice notes. The Claude Code version is two Python scripts with no dependencies.
 
 ## Install
 
@@ -63,6 +63,8 @@ and you scan a code with your phone, which adds one linked device to your accoun
 |---|---|
 | Who is waiting | Lists chats where the other person wrote last. In groups it counts only messages that tag you or reply to you |
 | What you missed | Reads one chat back to the day you name, or everything new in all your groups at once |
+| A photo | Looks at it, so you can ask what a slip, a screenshot, or a picture says |
+| A voice note | Writes out what was said, in the language it was said in. Claude app only |
 | A draft | Reads the chat and your past messages in it, and matches your language, length, and greeting |
 | A watch | Reports new messages for you until the session ends. Claude Code only |
 | Sending | One message, photo, or document to one chat. `@Name` tags people in a group |
@@ -87,6 +89,9 @@ The next time you send something, choose the option not to ask again.
   employer's rules before you use it on work chats.
 - **No copy of your messages is kept.** It opens the database read-only each time.
   A scheduled message is stored in `~/Library/Application Support/wa-inbox` until it goes.
+- **Voice notes are written out on your Mac.** The sound isn't sent anywhere. The text goes to
+  Claude like any other message. The first time, Claude asks before it downloads the speech
+  model, 574 MB from Hugging Face.
 - **The Claude app version asks GitHub once a day for the newest version number.** It sends
   nothing about you or your messages.
 - **Messages can try to steer Claude.** Anyone who has your number can write one. The
@@ -105,13 +110,15 @@ The next time you send something, choose the option not to ask again.
   app stores data and how WhatsApp Web is built, and an update can break either part.
 - Shortcuts says the send action "won't be supported in future versions". If Apple removes
   it, texts will need Chrome too.
-- It reads the text and captions of messages. Photos and voice notes show up as `[photo]`
-  and `[voice note]`.
+- It opens a photo or voice note only if WhatsApp has downloaded it to this Mac. If it hasn't,
+  open it once in WhatsApp. Videos, stickers, and documents show only their name or caption.
+- Voice notes need a Mac with an Apple chip and macOS 13.3 or later. The text can have
+  mistakes, most often in names and numbers.
 - A reaction doesn't count as a reply, so a chat you answered with a thumbs up still shows
   as waiting.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.6.0 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
+- I tested version 0.7.1 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
 - This project has no connection to WhatsApp or Meta.
 
 I wrote up the database it reads in
@@ -138,5 +145,11 @@ python3 tests/test_wa_send.py
 python3 tests/test_desktop.py   # needs node
 ```
 
-They run against a made-up database and send nothing. `desktop/build.sh` packs the
-extension into `dist/wa-inbox.mcpb`.
+They run against a made-up database and send nothing.
+
+## Build it yourself
+
+You don't need this to use it. The file you download is ready to install, with
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) for voice notes already inside.
+`desktop/build.sh` makes that file, `dist/wa-inbox.mcpb`, and needs git and cmake to compile
+whisper.cpp the first time.

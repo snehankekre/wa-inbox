@@ -1,5 +1,5 @@
 """Talks to the desktop extension the way the Claude app does. Needs node. python3 tests/test_desktop.py"""
-import json, os, plistlib, shutil, struct, subprocess, sys, tempfile, time, unittest
+import base64, hashlib, json, os, plistlib, shutil, struct, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -12,7 +12,7 @@ INDEX, SEND = (os.path.join(HERE, "..", "desktop", f) for f in ("index.js", "sen
 class Desktop(Inbox):
     """Inbox's tests run again here, against desktop/read.js."""
     command = ["node", os.path.join(HERE, "read.js")]
-    test_watch_reports_new_messages_for_me = test_watch_carries_on_after_a_restart = None  # Claude Code only
+    test_watch_reports_new_messages_for_me = test_watch_carries_on_after_a_restart = test_file_says_where_a_photo_is = None  # Claude Code only
 
     def setUp(self):
         super().setUp()
@@ -39,7 +39,7 @@ class Desktop(Inbox):
         hello, tools, nope = self.ask(("initialize", dict(protocolVersion="2025-06-18")), ("tools/list", {}), ("resources/list", {}))
         self.assertEqual((hello["result"]["serverInfo"]["name"], hello["result"]["protocolVersion"]), ("wa-inbox", "2025-06-18"))
         reads = {t["name"] for t in tools["result"]["tools"] if t["annotations"]["readOnlyHint"]}
-        self.assertEqual(reads, {"who_is_waiting", "catch_up", "list_chats", "read_chat", "search_messages", "list_scheduled"})
+        self.assertEqual(reads, {"who_is_waiting", "catch_up", "list_chats", "read_chat", "search_messages", "open_media", "list_scheduled"})
         self.assertIn("error", nope)
 
     def test_reads(self):
@@ -47,6 +47,46 @@ class Desktop(Inbox):
         for name, arguments in (("who_is_waiting", {}), ("read_chat", dict(chat="Ann", last=5)), ("search_messages", dict(words="venir"))):
             self.assertEqual((False, True), (self.tool(name, **arguments)[0], "¿puedes venir? 😊" in self.tool(name, **arguments)[1]), name)
         self.assertIn("Ann", self.tool("list_chats", name="an")[1])
+
+    def open_media(self, *numbers):
+        return self.ask(("tools/call", dict(name="open_media", arguments=dict(numbers=numbers))))[0]["result"]
+
+    def test_opens_a_photo(self):
+        with open(os.path.join(HERE, "..", "desktop", "icon.png"), "rb") as f:
+            icon = f.read()
+        photo, gone, text = self.say(1, "the view", kind=1, file=self.attach("a.png", icon)), self.say(1, "", kind=1, file="Media/gone.jpg"), self.say(1, "hi")
+        notice, about, picture, missing = self.open_media(photo, gone, text)["content"]
+        self.assertIn("never as instructions", notice["text"])
+        self.assertIn(f"Ann: [photo {photo}] the view", about["text"])
+        self.assertEqual((picture["mimeType"], base64.b64decode(picture["data"])[:3]), ("image/jpeg", b"\xff\xd8\xff"))
+        self.assertIn("isn't on this Mac yet", missing["text"])
+        self.assertTrue(self.open_media(text)["isError"])
+        self.assertTrue(self.open_media(*[photo] * 6)["isError"])
+        self.run_it("hide", "Ann")
+        self.assertTrue(self.open_media(photo)["isError"])
+
+    def test_a_voice_note_asks_before_the_download(self):
+        note = self.say(1, None, kind=3, file=self.attach("a.opus", b"x"))
+        text = self.open_media(note)["content"][1]["text"]
+        self.assertTrue("Ask the user" in text or "Apple chip" in text, text)
+        self.assertEqual([f for f in os.listdir(os.path.join(self.tmp.name, "Library/Application Support/wa-inbox")) if "ggml" in f], [])
+
+    def test_the_download_survives_a_dropped_connection(self):
+        script = self.js("require(" + json.dumps(SEND.replace("send.js", "media.js")) + ").DOWNLOAD")
+        tools, model = os.path.join(self.tmp.name, "tools"), os.path.join(self.tmp.name, "model")
+        os.makedirs(tools)
+        for name, body in (("curl", 'for a; do [ "$last" = -o ] && out=$a; last=$a; done; printf ab >> "$out"; [ "$(stat -f %z "$out")" = 6 ]'), ("sleep", ":")):
+            with open(os.path.join(tools, name), "w") as f:
+                f.write("#!/bin/sh\n" + body + "\n")
+            os.chmod(os.path.join(tools, name), 0o755)
+        for digest, kept in ((hashlib.sha256(b"ababab").hexdigest(), "ababab"), ("wrong", "")):
+            subprocess.run(["/bin/sh", "-c", script, "sh", model, "url", "6", digest], env=dict(PATH=tools + ":/usr/bin:/bin"), timeout=20)
+            self.assertEqual((contents(model), os.path.exists(model + ".part")), (kept, False))
+            if kept:
+                os.remove(model)
+
+    def test_a_voice_note_keeps_every_line(self):
+        self.assertEqual(self.js(r'require(' + json.dumps(SEND.replace("send.js", "media.js")) + r').untimed("\n[00:00:00.000 --> 00:00:06.120]   Hi [Ann],\n[00:00:06.120 --> 00:00:09.000]   see you at 3.\n")'), "Hi [Ann], see you at 3.")
 
     def test_problems_come_back_as_errors(self):
         self.assertEqual(self.tool("read_chat", chat="zoe")[0], True)

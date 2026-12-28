@@ -1,11 +1,22 @@
 #!/bin/sh
 # Pack the Claude desktop extension: desktop/build.sh -> dist/wa-inbox.mcpb
+# The first run also compiles whisper.cpp, which needs git, cmake and Apple's command line developer tools.
 set -e
 cd "$(dirname "$0")/.."
 want=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' .claude-plugin/plugin.json)
 grep -q "\"version\": \"$want\"" desktop/manifest.json || { echo "desktop/manifest.json isn't at version $want"; exit 1; }
+w=.whisper/v1.9.6
+if [ ! -x $w/build/bin/whisper-cli ]; then
+  rm -rf $w && git -c advice.detachedHead=false clone -q --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp $w
+  [ "$(git -C $w rev-parse HEAD)" = 96ec4d9823e9d0211944172da35f9f29134af990 ] || { echo "whisper.cpp v1.9.6 isn't the commit it was"; exit 1; }
+  cmake -S $w -B $w/build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+    -DGGML_NATIVE=OFF -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_OPENMP=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF >/dev/null
+  cmake --build $w/build --target whisper-cli -j 8 >/dev/null
+fi
 rm -rf dist && mkdir -p dist/pack
 cp desktop/*.js desktop/manifest.json desktop/icon.png LICENSE README.md "shortcut/wa-inbox message.shortcut" dist/pack/
+cp $w/build/bin/whisper-cli dist/pack/ && cp $w/LICENSE dist/pack/LICENSE-whisper.cpp
+strip -x dist/pack/whisper-cli 2>/dev/null && codesign -f -s - dist/pack/whisper-cli 2>/dev/null
 (cd dist/pack && zip -qrX ../wa-inbox.mcpb .)
 rm -r dist/pack
 echo "dist/wa-inbox.mcpb $want"
