@@ -221,7 +221,7 @@ async function linkChrome() {
   const linking = web.whatsapp(() => {}, true);
   linking.catch(() => {});
   await Promise.race([linking, sleep(2000)]); // no browser, or one already open, fails at once
-  return 'A Chrome window is opening with a code. On the phone: WhatsApp > Settings > Linked devices > Link a device, then scan it within 5 minutes. ' + (WINDOWS ? 'Once it is linked, the window moves out of sight and older messages keep arriving for several minutes. Leave the Claude app open, then ask again.' : 'The window closes by itself once it is linked. Then try the send again.');
+  return 'A browser window is opening with a code. On the phone: WhatsApp > Settings > Linked devices > Link a device, then scan it within 5 minutes. ' + (WINDOWS ? 'Once it is linked, the window moves out of sight and older messages keep arriving for several minutes. Leave the Claude app open, then ask again.' : 'The window closes by itself once it is linked. Then try the send again.');
 }
 
 module.exports = { Unsure, keepTime, sendDue, message, edit, about, scheduled, cancel, setUpTexts, linkChrome, pick, due };

@@ -120,7 +120,7 @@ let kept, closing;
 const IDLE = 10 * 60000;
 
 async function openPage(link) {
-  const app = browser(), args = [`--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'];
+  const app = browser(), args = [`--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--hide-crash-restore-bubble'];
   fs.mkdirSync(path.join(PROFILE, 'Default'), { recursive: true, mode: 0o700 });
   const prefs = path.join(PROFILE, 'Default/Preferences'); // attaching a file finds WhatsApp's buttons by their English names
   if (!fs.existsSync(prefs)) fs.writeFileSync(prefs, JSON.stringify({ intl: { accept_languages: 'en-US,en', selected_languages: 'en-US,en' } }));

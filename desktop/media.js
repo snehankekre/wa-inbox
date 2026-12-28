@@ -19,7 +19,7 @@ const chosen = () => { try { const c = fs.readFileSync(CHOICE, 'utf8').trim(); i
 const inUse = () => [chosen(), 'small', 'large'].find(here); // the other one, until the chosen one has arrived
 const MOST = 5, ROOM = 900000; // the Claude app refuses an answer over about 1 MB, so the pictures share this many characters
 
-const run = (command, args) => spawnSync(command, args, { encoding: 'utf8', timeout: 200000, maxBuffer: 2 ** 26, windowsHide: true });
+const run = (command, args, more) => spawnSync(command, args, { encoding: 'utf8', timeout: 200000, maxBuffer: 2 ** 26, windowsHide: true, ...more });
 
 async function picture({ file, key, chat }, folder, room) {
   if (WEB) return { type: 'image', data: await require('./webread.js').media(key, chat.jid, Math.floor(room)), mimeType: 'image/jpeg' };
@@ -84,18 +84,25 @@ done
 if [ "$(shasum -a 256 "$1.part" | cut -d ' ' -f 1)" = "$4" ]; then mv "$1.part" "$1"; else rm "$1.part"; fi`;
 
 // The same for Windows, which has curl too.
-const DOWNLOAD_WINDOWS = `$model, $url, $size, $sha = $args; $part = "$model.part"
+const DOWNLOAD_WINDOWS = `Set-Content -LiteralPath "$PSScriptRoot\\download.pid" $PID
+$model, $url, $size, $sha = $args; $part = "$model.part"
 function Got { (Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -eq [long]$size }
 for ($i = 0; $i -lt 60 -and -not (Got); $i++) { curl.exe -fsSL -C - --connect-timeout 15 --speed-time 15 --speed-limit 5000 -o $part $url; if (-not (Got)) { Start-Sleep 5 } }
 if (-not (Got)) { exit 1 }
 if ((Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash -eq $sha) { Move-Item -LiteralPath $part $model } else { Remove-Item -LiteralPath $part }`;
 
 function startDownload(which) {
-  const { name, size, sha } = MODELS[which], args = [place(which), `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${name}`, String(size), sha], how = { detached: true, stdio: 'ignore', windowsHide: true };
-  if (!WINDOWS) return spawn('/bin/sh', ['-c', DOWNLOAD, 'sh', ...args], how);
+  const { name, size, sha } = MODELS[which], args = [place(which), `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${name}`, String(size), sha];
+  if (!WINDOWS) {
+    const job = spawn('/bin/sh', ['-c', DOWNLOAD, 'sh', ...args], { detached: true, stdio: 'ignore' });
+    fs.writeFileSync(PID, String(job.pid));
+    return job.unref();
+  }
+  // PowerShell quits at once if it is started detached, and dies with Claude if it isn't. Started by "start", it does neither.
   const script = path.join(HOME, 'download.ps1');
   fs.writeFileSync(script, DOWNLOAD_WINDOWS);
-  return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...args], how);
+  fs.rmSync(PID, { force: true });
+  run('cmd.exe', [`/d /c start "" /b powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${[script, ...args].map(a => `"${a}"`).join(' ')}`], { windowsVerbatimArguments: true, stdio: 'ignore' });
 }
 
 // Two downloads writing to one file would ruin it. Process numbers are reused, so look at what the process is running.
@@ -113,10 +120,8 @@ function setUpVoice(want) {
   if (here(which)) return `Voice notes are ready, with the ${which} model.`;
   const got = fs.statSync(`${place(which)}.part`, { throwIfNoEntry: false })?.size || 0, done = `${Math.floor(got / MODELS[which].size * 100)}%`;
   if (downloading(which)) return `Still downloading the ${which} model, ${done} done.${meanwhile} Try again in a few minutes.`;
-  const job = startDownload(which);
-  fs.writeFileSync(PID, String(job.pid));
-  job.unref();
+  startDownload(which);
   return `${got ? `The download had stopped at ${done} and is going again` : `Downloading the ${which} model, ${mb(which)}`}. It takes a few minutes, and goes on if the Claude app is closed.${meanwhile} Then ask for the voice note again.`;
 }
 
-module.exports = { open, setUpVoice, untimed, DOWNLOAD };
+module.exports = { open, setUpVoice, startDownload, untimed, DOWNLOAD };
