@@ -61,7 +61,7 @@ claude plugin install wa-inbox --marketplace snehankekre/wa-inbox
 
 **In Claude Code on Windows:** the Code tab of the Claude app uses the extension you installed
 above, so there is nothing more to do. Only for Claude Code in a terminal, with
-[Node](https://nodejs.org) 22 or later:
+[Git](https://git-scm.com/downloads/win) and [Node](https://nodejs.org) 22 or later:
 
 ```sh
 claude plugin install wa-inbox-windows --marketplace snehankekre/wa-inbox
