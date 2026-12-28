@@ -8,11 +8,15 @@ const { Trouble, NOTICE, WEB, attachments } = require('./read.js');
 const { HOME, HERE, WINDOWS } = require('./web.js');
 
 // A Mac's graphics chip runs the large model in seconds. On a PC's processor it took over a minute for each half minute
-// of sound, so Windows gets the small one, which makes a few more mistakes.
-const [NAME, SIZE, SHA] = WINDOWS ? ['ggml-small-q5_1.bin', 190085487, 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb']
-  : ['ggml-large-v3-turbo-q5_0.bin', 574041195, '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2'];
-const WHISPER = path.join(__dirname, WINDOWS ? 'windows/whisper-cli.exe' : 'whisper-cli'), MODEL = path.join(HOME, NAME), PART = `${MODEL}.part`, PID = path.join(HOME, 'download.pid');
-const URL = `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${NAME}`, MB = `${Math.round(SIZE / 1e6)} MB`;
+// of sound, so Windows starts with the small one, which makes a few more mistakes. set_up switches between them.
+const MODELS = {
+  small: { name: 'ggml-small-q5_1.bin', size: 190085487, sha: 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb' },
+  large: { name: 'ggml-large-v3-turbo-q5_0.bin', size: 574041195, sha: '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2' },
+};
+const WHISPER = path.join(__dirname, WINDOWS ? 'windows/whisper-cli.exe' : 'whisper-cli'), PID = path.join(HOME, 'download.pid'), CHOICE = path.join(HOME, 'voice-model');
+const place = which => path.join(HOME, MODELS[which].name), here = which => fs.existsSync(place(which)), mb = which => `${Math.round(MODELS[which].size / 1e6)} MB`;
+const chosen = () => { try { const c = fs.readFileSync(CHOICE, 'utf8').trim(); if (c in MODELS) return c; } catch { /* never chosen */ } return WINDOWS ? 'small' : 'large'; };
+const inUse = () => [chosen(), 'small', 'large'].find(here); // the other one, until the chosen one has arrived
 const MOST = 5, ROOM = 900000; // the Claude app refuses an answer over about 1 MB, so the pictures share this many characters
 
 const run = (command, args) => spawnSync(command, args, { encoding: 'utf8', timeout: 200000, maxBuffer: 2 ** 26, windowsHide: true });
@@ -35,9 +39,9 @@ async function words({ file, key, chat }, folder, language) {
   if (WEB) fs.writeFileSync(wav, Buffer.from(await require('./webread.js').media(key, chat.jid), 'base64'));
   else if (run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', file, wav]).status) throw new Trouble("macOS couldn't open this voice note.");
   if (!WINDOWS) fs.chmodSync(WHISPER, 0o700); // the Claude app unpacks every file without permission to run
-  const r = run(WHISPER, ['-m', MODEL, '-f', wav, '-l', language, '-np', '-t', String(Math.min(8, os.cpus().length))]); // not -nt: without timestamps it skips parts of long notes
+  const r = run(WHISPER, ['-m', place(inUse()), '-f', wav, '-l', language, '-np', '-t', String(Math.min(8, os.cpus().length))]); // not -nt: without timestamps it skips parts of long notes
   if (WINDOWS && r.status === 0xC0000135) throw new Trouble('Voice notes need Microsoft\'s Visual C++ package, which this PC doesn\'t have. Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe and try again.');
-  if (r.status !== 0) throw new Trouble(r.error?.code === 'ETIMEDOUT' ? 'This voice note is too long to write out.' : "The voice note couldn't be written out.");
+  if (r.status !== 0) throw new Trouble(r.error?.code === 'ETIMEDOUT' ? inUse() === 'large' && WINDOWS ? 'The large voice model is too slow for this note on this PC. Offer to switch to the small one, with set_up.' : 'This voice note is too long to write out.' : "The voice note couldn't be written out.");
   return untimed(r.stdout) || '(no words heard)';
 }
 
@@ -45,7 +49,7 @@ const appleChip = () => { if (!WINDOWS && process.arch !== 'arm64') throw new Tr
 
 function voiceReady() {
   appleChip();
-  if (!fs.existsSync(MODEL)) throw new Trouble(`Voice notes need a one-time ${MB} download, a speech model that runs on this ${HERE}. Ask the user if that is OK, then run set_up with the step "voice".`);
+  if (!inUse()) throw new Trouble(`Voice notes need a one-time ${mb(chosen())} download, a speech model that runs on this ${HERE}. Ask the user if that is OK, then run set_up with the step "voice".`);
 }
 
 async function open(numbers, language = 'auto') {
@@ -86,8 +90,8 @@ for ($i = 0; $i -lt 60 -and -not (Got); $i++) { curl.exe -fsSL -C - --connect-ti
 if (-not (Got)) { exit 1 }
 if ((Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash -eq $sha) { Move-Item -LiteralPath $part $model } else { Remove-Item -LiteralPath $part }`;
 
-function startDownload() {
-  const args = [MODEL, URL, String(SIZE), SHA], how = { detached: true, stdio: 'ignore', windowsHide: true };
+function startDownload(which) {
+  const { name, size, sha } = MODELS[which], args = [place(which), `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/${name}`, String(size), sha], how = { detached: true, stdio: 'ignore', windowsHide: true };
   if (!WINDOWS) return spawn('/bin/sh', ['-c', DOWNLOAD, 'sh', ...args], how);
   const script = path.join(HOME, 'download.ps1');
   fs.writeFileSync(script, DOWNLOAD_WINDOWS);
@@ -95,21 +99,24 @@ function startDownload() {
 }
 
 // Two downloads writing to one file would ruin it. Process numbers are reused, so look at what the process is running.
-function downloading() {
+function downloading(which) {
   if (WINDOWS) try { return /powershell/i.test(run('tasklist.exe', ['/FI', `PID eq ${Number(fs.readFileSync(PID, 'utf8'))}`, '/FO', 'CSV', '/NH']).stdout); } catch { return false; }
-  try { return run('/bin/ps', ['-ww', '-o', 'command=', '-p', String(Number(fs.readFileSync(PID, 'utf8')))]).stdout.includes(MODEL); } catch { return false; }
+  try { return run('/bin/ps', ['-ww', '-o', 'command=', '-p', String(Number(fs.readFileSync(PID, 'utf8')))]).stdout.includes(place(which)); } catch { return false; }
 }
 
-function setUpVoice() {
-  if (fs.existsSync(MODEL)) return 'Voice notes are ready.';
+function setUpVoice(want) {
   appleChip();
-  const part = fs.statSync(PART, { throwIfNoEntry: false }), done = `${Math.floor((part?.size || 0) / SIZE * 100)}%`;
-  if (downloading()) return `Still downloading, ${done} done. Try the voice note again in a few minutes.`;
+  if (want !== undefined && !(want in MODELS)) throw new Trouble('The voice models are "small" and "large".');
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
-  const job = startDownload();
+  if (want) fs.writeFileSync(CHOICE, want);
+  const which = chosen(), other = which === 'small' ? 'large' : 'small', meanwhile = here(other) ? ` Until then, the ${other} one is used.` : '';
+  if (here(which)) return `Voice notes are ready, with the ${which} model.`;
+  const got = fs.statSync(`${place(which)}.part`, { throwIfNoEntry: false })?.size || 0, done = `${Math.floor(got / MODELS[which].size * 100)}%`;
+  if (downloading(which)) return `Still downloading the ${which} model, ${done} done.${meanwhile} Try again in a few minutes.`;
+  const job = startDownload(which);
   fs.writeFileSync(PID, String(job.pid));
   job.unref();
-  return `${part?.size ? `The download had stopped at ${done} and is going again` : `Downloading ${MB}`}. It takes a few minutes, and goes on if the Claude app is closed. Then ask for the voice note again.`;
+  return `${got ? `The download had stopped at ${done} and is going again` : `Downloading the ${which} model, ${mb(which)}`}. It takes a few minutes, and goes on if the Claude app is closed.${meanwhile} Then ask for the voice note again.`;
 }
 
-module.exports = { MB, open, setUpVoice, untimed, DOWNLOAD };
+module.exports = { open, setUpVoice, untimed, DOWNLOAD };

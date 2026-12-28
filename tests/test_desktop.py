@@ -85,6 +85,18 @@ class Desktop(Inbox):
             if kept:
                 os.remove(model)
 
+    def test_switching_the_voice_model(self):
+        home = os.path.join(self.tmp.name, "Library/Application Support/wa-inbox")
+        large, small = (os.path.join(home, f"ggml-{n}.bin") for n in ("large-v3-turbo-q5_0", "small-q5_1"))
+        for path in (large, small):
+            with open(path, "wb") as f:
+                f.write(b"x")
+        self.assertIn("with the large model", self.tool("set_up", step="voice")[1])
+        self.assertIn("with the small model", self.tool("set_up", step="voice", model="small")[1])
+        self.assertIn("with the small model", self.tool("set_up", step="voice")[1])  # it is remembered
+        self.assertIn("with the large model", self.tool("set_up", step="voice", model="large")[1])
+        self.assertTrue(self.tool("set_up", step="voice", model="huge")[0])
+
     def test_a_voice_note_keeps_every_line(self):
         self.assertEqual(self.js(r'require(' + json.dumps(SEND.replace("send.js", "media.js")) + r').untimed("\n[00:00:00.000 --> 00:00:06.120]   Hi [Ann],\n[00:00:06.120 --> 00:00:09.000]   see you at 3.\n")'), "Hi [Ann], see you at 3.")
 

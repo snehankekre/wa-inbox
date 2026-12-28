@@ -81,6 +81,7 @@ account.
 | What you missed | Reads one chat back to the day you name, or everything new in all your groups at once, with who reacted and how |
 | A photo | Looks at it, so you can ask what a slip, a screenshot, or a picture says |
 | A voice note | Writes out what was said, in the language it was said in. Claude app only |
+| Another voice model | Say "use the large voice model" or "use the small one" to switch, and back again |
 | A draft | Reads the chat and your past messages in it, and matches your language, length, and greeting |
 | A watch | Reports new messages for you until the session ends. Claude Code only |
 | Sending | One message, photo, or document to one chat. `@Name` tags people in a group |
@@ -109,8 +110,9 @@ The next time you send something, choose the option not to ask again.
   A scheduled message is stored in `~/Library/Application Support/wa-inbox` until it goes.
 - **Voice notes are written out on your computer.** The sound isn't sent anywhere. The text goes to
   Claude like any other message. The first time, Claude asks before it downloads the speech
-  model from Hugging Face, 574 MB on a Mac and 190 MB on Windows, where a smaller one keeps it
-  quick enough.
+  model from Hugging Face, 574 MB on a Mac and 190 MB on Windows. You can switch to the
+  other one. The large one makes fewer mistakes, but on a PC without a fast processor it can
+  take over a minute for each half minute of sound.
 - **The Claude app version asks GitHub once a day for the newest version number.** It sends
   nothing about you or your messages.
 - **Messages can try to steer Claude.** Anyone who has your number can write one. The
@@ -140,7 +142,7 @@ The next time you send something, choose the option not to ask again.
   shows as waiting, even if you still owe them something. It can't add reactions.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.9.0 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
+- I tested version 0.9.1 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
   2026.
 - This project has no connection to WhatsApp or Meta.
 
