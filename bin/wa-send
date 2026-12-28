@@ -205,6 +205,19 @@ STATE = """() => { try {
 return location.pathname.startsWith('/login') || document.querySelector('canvas') ? 'unlinked' : 'loading'; }"""
 
 
+def settle(page):
+    """Names load after WhatsApp Web says it is ready. Until they stop changing, a name can be missing, or look like it belongs to one person when two have it."""
+    names, since, end = None, time.time(), time.time() + 60
+    while time.time() < end:
+        now = page.js("() => { const a = require('WAWebCollections').Chat.getModelsArray(); return a.length ? a.map(c => c.id._serialized + c.formattedTitle).sort().join() : ''; }")
+        if now != names:
+            names, since = now, time.time()
+        elif now and time.time() - since > 3:
+            return
+        time.sleep(0.5)
+    raise Trouble("Your chats are still loading in WhatsApp Web. Nothing was sent. Try again in a minute.")
+
+
 @contextlib.contextmanager
 def whatsapp(link=False):
     """WhatsApp Web, connected and synced. One command at a time. Chrome is closed at the end."""
@@ -255,6 +268,7 @@ def whatsapp(link=False):
                 time.sleep(0.5)
             with open(os.path.join(HOME, "linked"), "w"):
                 pass
+            settle(page)
             yield page
         finally:
             with contextlib.suppress(Exception):
@@ -343,12 +357,23 @@ def ready(chat, checked):
 MINE = "const C = require('WAWebCollections'), mine = C.Chat.get(a.id).msgs.getModelsArray().filter(m => m.id.fromMe);"
 
 
+def load_day(page, chat):
+    """A fresh window knows only the last message of each chat. Load a day of this one, for the duplicate check and for edits."""
+    page.js("""async id => { const chat = require('WAWebCollections').Chat.get(id), load = require('WAWebChatLoadMessages').loadEarlierMsgs;
+      for (let i = 0; i < 20; i++) {
+        const first = chat.msgs.getModelsArray()[0];
+        if (first && first.t < Date.now() / 1000 - 86400) return;
+        if (!((await load({ chat })) || []).length) return;
+      } }""", chat["id"])
+
+
 def deliver(page, job):
     """Send one message or file, and wait for the tick that says WhatsApp has it."""
     chat, text, path = job["chat"], job["text"], job.get("file")
     body, ids = (text, []) if path else tagged(page, chat, text)
     photo = bool(path) and bool(re.search(r"\.(jpe?g|png)$", path, re.I))
-    a = dict(id=chat["id"], text=body, tags=ids, name=os.path.basename(path or ""), kind="image" if photo else "document" if path else "chat")
+    load_day(page, chat)
+    a = dict(id=chat["id"], start=time.time() - 5, text=body, tags=ids, name=os.path.basename(path or ""), kind="image" if photo else "document" if path else "chat")
     problem = page.js("a => {" + MINE + """
       const day = mine.filter(m => m.t > Date.now() / 1000 - 86400);
       if (day.some(m => m.ack < 1)) return 'an earlier message there still has no tick';
@@ -366,7 +391,7 @@ def deliver(page, job):
               await require('WAWebSendTextMsgChatAction').sendTextMsgToChat(C.Chat.get(a.id), a.text, l.length ? { mentionedJidList: l } : {}); }""", a)
         end = time.time() + (120 if path else 20)
         while time.time() < end:
-            if page.js("a => {" + MINE + " return mine.some(m => !a.before.includes(m.id.id) && m.type === a.kind && m.ack >= 1); }", a):
+            if page.js("a => {" + MINE + " return mine.some(m => !a.before.includes(m.id.id) && m.t >= a.start && m.type === a.kind && m.ack >= 1); }", a):
                 return
             time.sleep(0.5)
     except (RuntimeError, OSError) as e:
@@ -421,6 +446,7 @@ def attach(page, a, path):
 
 def edit(page, chat, old, text):
     body, ids = tagged(page, chat, text)
+    load_day(page, chat)
     r = page.js("async a => {" + MINE + """
       const Cap = require('WAWebMsgActionCapability'), words = m => m.type === 'chat' ? m.body || '' : m.caption || '';
       const m = mine.filter(m => words(m).startsWith(a.old)).pop();

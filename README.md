@@ -85,7 +85,7 @@ the text. It asks even if you have allowed all shell commands.
   as waiting.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.1.0 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
+- I tested version 0.1.1 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
 - This project has no connection to WhatsApp or Meta.
 
 I wrote up the database it reads in
