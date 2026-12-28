@@ -14,6 +14,16 @@ class Desktop(Inbox):
     command = ["node", os.path.join(HERE, "read.js")]
     test_watch_reports_new_messages_for_me = test_watch_carries_on_after_a_restart = None  # Claude Code only
 
+    def setUp(self):
+        super().setUp()
+        home = os.path.join(self.tmp.name, "Library/Application Support/wa-inbox")
+        os.makedirs(home)
+        with open(os.path.join(home, "update.json"), "w") as f:  # checked just now, so no test asks GitHub
+            json.dump(dict(checked=time.time() * 1000), f)
+
+    def env(self):
+        return dict(super().env(), HOME=self.tmp.name)
+
     def ask(self, *requests):
         lines = [json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) for i, (m, p) in enumerate(requests)]
         lines.insert(0, json.dumps(dict(jsonrpc="2.0", method="notifications/initialized")))
@@ -65,6 +75,10 @@ class Desktop(Inbox):
         self.assertEqual(self.js(f's.pick({chats}, "ann").phone + s.pick({chats}, "+1 555 000 0002").name'), "1Ann Lee")
         for want in ("An", "Bob", "+1 555 000 0009"):
             self.assertTrue(self.js(f't(() => s.pick({chats}, "{want}"))').startswith("no: "), want)
+
+    def test_versions_compare_as_numbers(self):
+        r = subprocess.run(["node", "-e", f"const u = require({json.dumps(SEND.replace('send.js', 'update.js'))}); console.log(JSON.stringify([['0.10.0','0.9.0'],['0.6.0','0.6.0'],['v1.0.0','0.9.9'],['0.5.9','0.6.0']].map(([a, b]) => u.newer(a, b))))"], env=self.env(), capture_output=True, text=True)
+        self.assertEqual(json.loads(r.stdout), [True, False, True, False])
 
     def test_times(self):
         for text in ("2020-01-01 08:00", "2027-02-30 08:00", "tomorrow", "2099-01-01 08:00"):

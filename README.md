@@ -30,14 +30,19 @@ linked to your phone.
 3. Start a new chat and ask who is waiting on you on WhatsApp. When macOS asks whether
    Claude can access data from other apps, allow it.
 
-If your company manages Claude, an admin may have to allow extensions. The app doesn't
-update this one by itself, so download it again for a new version.
+If your company manages Claude, an admin may have to allow extensions.
+
+The app doesn't update this extension by itself. It looks for a new version once a day, and
+Claude tells you when there is one. Say "update it", then click Update.
 
 **In Claude Code** 2.1.292 or later:
 
 ```sh
 claude plugin install wa-inbox --marketplace snehankekre/wa-inbox
 ```
+
+For automatic updates, run `/plugin`, open Marketplaces, choose snehankekre, and turn on
+auto-update.
 
 macOS guards WhatsApp's folder. If the first try fails, the message names the app to turn on
 under System Settings > Privacy & Security > Full Disk Access. In Claude Code, macOS may also
@@ -80,6 +85,8 @@ The next time you send something, choose the option not to ask again.
   employer's rules before you use it on work chats.
 - **No copy of your messages is kept.** It opens the database read-only each time.
   A scheduled message is stored in `~/Library/Application Support/wa-inbox` until it goes.
+- **The Claude app version asks GitHub once a day for the newest version number.** It sends
+  nothing about you or your messages.
 - **Messages can try to steer Claude.** Anyone who has your number can write one. The
   instructions tell Claude to treat messages as data, and the prompt before each send is
   there in case that fails. Turning the prompt off removes that second check.
@@ -102,7 +109,7 @@ The next time you send something, choose the option not to ask again.
   as waiting.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.5.0 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
+- I tested version 0.6.0 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
 - This project has no connection to WhatsApp or Meta.
 
 I wrote up the database it reads in

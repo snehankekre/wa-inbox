@@ -1,10 +1,9 @@
 // The Claude desktop app's side of wa-inbox: an MCP server over stdin and stdout, with nothing to install.
 // It is Node because the app runs Node extensions inside itself, so macOS asks for access for "Claude". Any other
 // kind is started as a separate program, and macOS would ask about that program instead.
-const fs = require('node:fs');
-const path = require('node:path');
 const read = require('./read.js');
 const send = require('./send.js');
+const updates = require('./update.js');
 
 const INSTRUCTIONS = `These tools read and send the user's WhatsApp messages on this Mac.
 
@@ -47,6 +46,7 @@ const TOOLS = {
     { text: text('1 to 139 characters') }, ['text'], send.about],
   set_up: ['Set up WhatsApp', false, 'Step "check" sees if reading works. Step "texts" prepares sending texts, to people and groups, through the WhatsApp Mac app. Step "chrome" links WhatsApp Web, which only files, tags, replies to one message, edits and the About line need. Do a step when the user first needs it.',
     { step: { type: 'string', enum: ['check', 'texts', 'chrome'] } }, ['step'], a => (a.step === 'chrome' ? send.linkChrome() : a.step === 'texts' ? send.setUpTexts() : read.check())],
+  update: ['Update WhatsApp Inbox', false, 'Look for a newer version of this extension on GitHub. If there is one, download it and open it, and the user clicks Update. Only when the user asks, or agrees to update.', {}, [], updates.update],
 };
 
 async function call(name, a) {
@@ -54,7 +54,8 @@ async function call(name, a) {
   try {
     for (const key of required) if (a[key] === undefined || a[key] === '') throw new read.Trouble(`Missing: ${key}`);
     for (const key of Object.keys(a)) if (!(key in inputs)) throw new read.Trouble(`Unknown input: ${key}`);
-    return { text: await work(a) };
+    const [text, notice] = await Promise.all([work(a), name === 'update' ? '' : updates.notice()]);
+    return { text: text + notice };
   } catch (e) {
     return { failed: true, text: e.message };
   }
@@ -67,8 +68,7 @@ const tools = Object.entries(TOOLS).map(([name, [title, reads, description, prop
 
 async function answer(method, params) {
   if (method === 'initialize') {
-    const { version } = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8'));
-    return { protocolVersion: params.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'wa-inbox', version }, instructions: INSTRUCTIONS };
+    return { protocolVersion: params.protocolVersion || '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'wa-inbox', version: updates.version }, instructions: INSTRUCTIONS };
   }
   if (method === 'ping') return {};
   if (method === 'tools/list') return { tools };
