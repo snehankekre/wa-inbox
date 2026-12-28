@@ -18,22 +18,13 @@ It works in the Claude desktop app and in Claude Code, on a Mac or a Windows PC.
 - **On Windows** it reads and sends through WhatsApp Web, because WhatsApp for Windows
   encrypts its messages on disk.
 
+**Not technical? Start here.** Step by step, with pictures: [Windows](docs/windows.md) or [Mac](docs/mac.md).
+
 ## Install
 
 You need the [Claude app](https://claude.com/download), and nothing else that is technical.
 
-**On Windows:**
-
-1. Download [wa-inbox.mcpb](https://github.com/snehankekre/wa-inbox/releases/latest/download/wa-inbox.mcpb).
-   Don't double-click it, because Windows doesn't know which app it belongs to.
-2. In the Claude app, press Ctrl and the comma key to open Settings. Type "extension" in the
-   search box and choose Extensions.
-3. Drag the file from your Downloads folder into that page, and click Install twice.
-4. Start a new chat and type "set up WhatsApp". A browser window opens with a code. On your
-   phone, open WhatsApp > Settings > Linked devices > Link a device, and scan it.
-5. The window moves out of sight, and WhatsApp copies your older messages over for a few
-   minutes. Leave the Claude app open, then ask who is waiting on you.
-
+**On Windows:** follow the [guide with pictures](docs/windows.md). You drag one file into Claude and scan a code.
 It uses Chrome, or Edge, which comes with Windows. You don't need WhatsApp for Windows.
 
 **On a Mac,** with [WhatsApp](https://apps.apple.com/app/whatsapp-messenger/id310633997) linked to your phone:
