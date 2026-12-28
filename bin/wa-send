@@ -1,0 +1,643 @@
+#!/usr/bin/env python3
+"""Send, edit, tag and schedule WhatsApp messages from your account, one chat at a time.
+
+A text to one person goes through the WhatsApp Mac app, with a shortcut that uses Siri's "send message" action. That
+action can't do files, tags, edits or the About line, so those use WhatsApp Web in a Chrome window with a separate profile,
+linked to your phone. Chrome opens for each command and closes after it, so its debugging port, which gives full control of
+your WhatsApp to any program on this Mac, is only open while a command runs.
+"""
+import argparse, base64, contextlib, datetime, fcntl, importlib.machinery, importlib.util, json, os, plistlib, re, shutil, socket, struct, subprocess, sys, time, urllib.request, uuid
+
+HOME = os.path.expanduser("~/Library/Application Support/wa-inbox")
+JOBS, PROFILE, UNSURE = (os.path.join(HOME, x) for x in ("scheduled", "chrome", "unsure.json"))
+AGENTS = os.path.expanduser("~/Library/LaunchAgents")
+BROWSERS = ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium")
+SHORTCUT = "wa-inbox send"
+LATE = 60 * 60  # a scheduled message this many seconds late is not sent
+
+
+class Trouble(Exception):
+    """Nothing was sent, and the text says what to do."""
+
+
+class Unsure(Exception):
+    """It may or may not have been sent. Never retry this by itself."""
+
+
+# --- The Mac app, through a shortcut
+
+def reader():
+    """The wa-inbox command next to this one, as a module."""
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("wa_inbox", os.path.join(os.path.dirname(os.path.abspath(__file__)), "wa-inbox"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("wa_inbox", loader))
+    loader.exec_module(module)
+    return module
+
+
+def has_shortcut():
+    return SHORTCUT in subprocess.run(["shortcuts", "list"], capture_output=True, text=True).stdout.splitlines()
+
+
+def add_shortcut():
+    """macOS lets only a person add a shortcut, so this builds one and opens it."""
+    ids = {k: str(uuid.uuid4()).upper() for k in ("input", "to", "text", "phone", "send")}
+    out = lambda k, name: {"OutputUUID": ids[k], "Type": "ActionOutput", "OutputName": name}
+    value = lambda k, name: {"Value": out(k, name), "WFSerializationType": "WFTextTokenAttachment"}
+    words = lambda k, name: {"Value": {"string": "\ufffc", "attachmentsByRange": {"{0, 1}": out(k, name)}}, "WFSerializationType": "WFTextTokenString"}
+    step = lambda action, k, **p: {"WFWorkflowActionIdentifier": "is.workflow.actions." + action, "WFWorkflowActionParameters": dict(p, UUID=ids[k])}
+    flow = {
+        "WFWorkflowClientVersion": "2700", "WFWorkflowMinimumClientVersion": 900, "WFWorkflowMinimumClientVersionString": "900",
+        "WFWorkflowIcon": {"WFWorkflowIconStartColor": 4292093695, "WFWorkflowIconGlyphNumber": 59511}, "WFWorkflowImportQuestions": [],
+        "WFWorkflowTypes": [], "WFWorkflowHasShortcutInputVariables": True, "WFWorkflowOutputContentItemClasses": [],
+        "WFWorkflowInputContentItemClasses": ["WFDictionaryContentItem", "WFStringContentItem", "WFGenericFileContentItem"],
+        "WFWorkflowActions": [
+            step("detect.dictionary", "input", WFInput={"Value": {"Type": "ExtensionInput"}, "WFSerializationType": "WFTextTokenAttachment"}),
+            step("getvalueforkey", "to", WFDictionaryKey="to", WFInput=value("input", "Dictionary")),
+            step("getvalueforkey", "text", WFDictionaryKey="text", WFInput=value("input", "Dictionary")),
+            step("phonenumber", "phone", WFPhoneNumber=words("to", "Dictionary Value")),  # the send step fails on a number given as plain text
+            step("sendmessage", "send", WFSendMessageActionRecipients=value("phone", "Phone Number"), WFSendMessageContent=words("text", "Dictionary Value"),
+                 ShowWhenRun=False, IntentAppDefinition={"BundleIdentifier": "net.whatsapp.WhatsApp", "Name": "WhatsApp", "TeamIdentifier": "57T9237FN3"})]}
+    os.makedirs(HOME, mode=0o700, exist_ok=True)
+    raw, signed = os.path.join(HOME, "unsigned.shortcut"), os.path.join(HOME, SHORTCUT + ".shortcut")
+    with open(raw, "wb") as f:
+        plistlib.dump(flow, f)
+    r = subprocess.run(["shortcuts", "sign", "--mode", "anyone", "--input", raw, "--output", signed], capture_output=True, text=True)
+    os.remove(raw)
+    if r.returncode:
+        raise Trouble(f"macOS couldn't prepare the shortcut: {r.stderr.strip()[-200:]}")
+    subprocess.run(["open", signed], check=True)
+
+
+def app_chat(want):
+    """The chat as the Mac app knows it, or None if the app can't send there."""
+    wa = reader().WhatsApp()
+    chat = pick([dict(id=c["jid"], pk=c["id"], name=c["name"], phone=c["phone"], group=c["group"]) for c in wa.chats.values()], want)
+    wa.db.close()
+    return chat if chat["phone"] and not chat["group"] else None
+
+
+def deliver_app(job, check=True):
+    """Send a text with the shortcut, then find it in WhatsApp's database. launchd may not read that, so a scheduled send skips the check."""
+    chat, text = job["chat"], job["text"]
+    if check:
+        db = reader().connect()
+        mine = "select 1 from ZWAMESSAGE where ZCHATSESSION = ? and ZISFROMME = 1 and ZMESSAGETYPE = 0 and ZTEXT = ? and ZMESSAGEDATE > ?"
+        if db.execute(mine, (chat["pk"], text, time.time() - 978307200 - 86400)).fetchone():
+            raise Trouble(f"Not sent to {chat['name']}: the same message went there in the last 24 hours.")
+        last = db.execute("select coalesce(max(Z_PK), 0) from ZWAMESSAGE").fetchone()[0]
+        db.close()
+    subprocess.run(["open", "-gja", "WhatsApp"], capture_output=True)
+    path = os.path.join(HOME, f"input-{uuid.uuid4().hex}.json")
+    try:
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8") as f:
+            json.dump({"to": "+" + chat["phone"], "text": text}, f)
+        r = subprocess.run(["shortcuts", "run", SHORTCUT, "--input-path", path], capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        unsure(chat["id"], chat["name"])
+        raise Unsure(f"macOS is probably asking for permission to send to {chat['name']}. Choose Always Allow if you see the question, then look at the chat before trying again.")
+    finally:
+        os.remove(path)
+    if r.returncode:
+        unsure(chat["id"], chat["name"])
+        raise Unsure(f"The shortcut stopped with an error while sending to {chat['name']}: {r.stderr.strip()[-200:] or 'no reason given'}. Look at the chat before trying again.")
+    if not check:
+        return
+    end = time.time() + 30
+    while time.time() < end:
+        db = reader().connect()
+        found = db.execute("select ZCHATSESSION, ZMESSAGESTATUS from ZWAMESSAGE where Z_PK > ? and ZISFROMME = 1 and ZTEXT = ?", (last, text)).fetchone()
+        db.close()
+        if found and found[0] == chat["pk"] and (found[1] or 0) > 0:
+            return
+        time.sleep(1)
+    unsure(chat["id"], chat["name"])
+    raise Unsure(f"The message to {chat['name']} isn't in that chat as sent. It may still arrive. Look at the chat before trying again.")
+
+
+# --- Chrome, over the DevTools protocol. Python has no WebSocket client, and this needs only a small part of one.
+
+class Page:
+    def __init__(self, url):
+        host, path = re.fullmatch(r"ws://([^/]+)(/.*)", url).groups()
+        name, port = host.split(":")
+        self.sock = socket.create_connection((name, int(port)), timeout=150)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+        self.buf, self.n, self.events = b"", 0, []
+        while b"\r\n\r\n" not in self.buf:
+            self.more()
+        head, self.buf = self.buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            raise Trouble("Chrome refused the connection.")
+
+    def more(self):
+        got = self.sock.recv(65536)
+        if not got:
+            raise ConnectionError("Chrome closed the connection")
+        self.buf += got
+
+    def take(self, n):
+        while len(self.buf) < n:
+            self.more()
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def write(self, data, op=1):
+        n = len(data)
+        size = bytes([0x80 | n]) if n < 126 else b"\xfe" + struct.pack(">H", n) if n < 65536 else b"\xff" + struct.pack(">Q", n)
+        mask = os.urandom(4)
+        self.sock.sendall(bytes([0x80 | op]) + size + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def read(self):
+        whole = b""
+        while True:
+            a, b = self.take(2)
+            n = b & 0x7F
+            n = struct.unpack(">H", self.take(2))[0] if n == 126 else struct.unpack(">Q", self.take(8))[0] if n == 127 else n
+            data, op = self.take(n), a & 0x0F
+            if op == 8:
+                raise ConnectionError("Chrome closed the connection")
+            if op == 9:
+                self.write(data, 10)
+            elif op in (0, 1, 2):
+                whole += data
+                if a & 0x80:
+                    return json.loads(whole)
+
+    def cdp(self, method, **params):
+        self.n += 1
+        self.write(json.dumps(dict(id=self.n, method=method, params=params)).encode())
+        while True:
+            m = self.read()
+            if m.get("id") == self.n:
+                if "error" in m:
+                    raise RuntimeError(f"{method}: {m['error']['message']}")
+                return m["result"]
+            self.events.append(m)
+
+    def js(self, function, arg=None):
+        r = self.cdp("Runtime.evaluate", expression=f"({function})({json.dumps(arg)})", awaitPromise=True, returnByValue=True, userGesture=True)
+        if "exceptionDetails" in r:
+            x = r["exceptionDetails"]
+            raise RuntimeError(x.get("exception", {}).get("description", x["text"]).split("\n")[0])
+        return r["result"].get("value")
+
+    def until(self, function, arg, seconds, what):
+        end = time.time() + seconds
+        while time.time() < end:
+            got = self.js(function, arg)
+            if got:
+                return got
+            time.sleep(0.25)
+        raise Trouble(f"Gave up waiting for {what}. Nothing was sent.")
+
+
+def web_page(port):
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=5) as r:
+        return next((t["webSocketDebuggerUrl"] for t in json.load(r) if t["type"] == "page" and t["url"].startswith("https://web.whatsapp.com")), None)
+
+
+STATE = """() => { try {
+  const S = require('WAWebSocketModel').Socket, m = require('WAWebStreamModel').Stream;
+  if (S.state === 'CONNECTED' && S.hasSynced && m.mode === 'MAIN') return 'ready';
+} catch (e) {}
+return location.pathname.startsWith('/login') || document.querySelector('canvas') ? 'unlinked' : 'loading'; }"""
+
+
+@contextlib.contextmanager
+def whatsapp(link=False):
+    """WhatsApp Web, connected and synced. One command at a time. Chrome is closed at the end."""
+    os.makedirs(PROFILE, mode=0o700, exist_ok=True)
+    with open(os.path.join(HOME, "lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not link and not os.path.exists(os.path.join(HOME, "linked")):
+            raise Trouble("This needs WhatsApp Web, which isn't linked yet. Run: wa-send connect --chrome")
+        app = next((p for b in BROWSERS for p in (f"/Applications/{b}.app", os.path.expanduser(f"~/Applications/{b}.app")) if os.path.exists(p)), None)
+        if not app:
+            raise Trouble("Sending needs Google Chrome. Install it from google.com/chrome and try again.")
+        prefs, ready = os.path.join(PROFILE, "Default", "Preferences"), os.path.join(PROFILE, "DevToolsActivePort")
+        if not os.path.exists(prefs):  # attaching a file finds WhatsApp's buttons by their English names
+            os.makedirs(os.path.dirname(prefs), exist_ok=True)
+            with open(prefs, "w") as f:
+                json.dump({"intl": {"accept_languages": "en-US,en", "selected_languages": "en-US,en"}}, f)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(ready)
+        subprocess.run(["open", "-na" if link else "-gna", app, "--args", f"--user-data-dir={PROFILE}", "--remote-debugging-port=0", "--no-first-run",
+                        "--no-default-browser-check", "--disable-backgrounding-occluded-windows", "https://web.whatsapp.com"], check=True)
+        page, end = None, time.time() + 40
+        while not page:
+            with contextlib.suppress(OSError, ValueError, IndexError):
+                with open(ready) as f:
+                    url = web_page(int(f.read().split()[0]))
+                page = Page(url) if url else None
+            if not page:
+                if time.time() > end:
+                    raise Trouble("Chrome didn't open WhatsApp Web. Check your internet connection and try again.")
+                time.sleep(0.5)
+        try:
+            if link:
+                page.cdp("Page.bringToFront")
+                print("A Chrome window is open. On your phone: WhatsApp > Settings > Linked devices > Link a device, then scan the code.", flush=True)
+            end = time.time() + 100
+            while True:
+                state = "loading"
+                with contextlib.suppress(RuntimeError):  # the page reloads while it links
+                    state = page.js(STATE)
+                if state == "ready":
+                    break
+                if state == "unlinked" and not link and time.time() > end - 85:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(os.path.join(HOME, "linked"))
+                    raise Trouble("WhatsApp signed this Mac's sending window out. Run: wa-send connect --chrome")
+                if time.time() > end:
+                    raise Trouble("Nobody scanned the code in time. Run it again when you have your phone." if link else "WhatsApp Web didn't finish loading. Nothing was sent.")
+                time.sleep(0.5)
+            with open(os.path.join(HOME, "linked"), "w"):
+                pass
+            yield page
+        finally:
+            with contextlib.suppress(Exception):
+                page.cdp("Browser.close")
+
+
+# --- What to send, and to whom
+
+def find(page, want):
+    chats = page.js("""() => { const C = require('WAWebCollections');
+      return C.Chat.getModelsArray().map(c => { const k = C.Contact.get(c.id), p = k && (k.phoneNumber?._serialized || k.phoneNumber);
+        return { id: c.id._serialized, name: c.formattedTitle || '', phone: String(p || (c.id.server === 'c.us' ? c.id.user : '')).split('@')[0], group: c.id.server === 'g.us' }; }); }""")
+    return pick(chats, want)
+
+
+def pick(chats, want):
+    digits = re.sub(r"\D", "", want)
+    by_phone = re.fullmatch(r"\+?[\d\s()-]{7,}", want)
+    hits = [c for c in chats if (c["phone"] == digits if by_phone else c["name"].lower() == want.strip().lower())]
+    if len(hits) == 1:
+        return hits[0]
+    near = hits or [c for c in chats if not by_phone and want.lower() in c["name"].lower()]
+    names = "\n".join(f"  {c['name']}" + (f"  +{c['phone']}" if c["phone"] else "") for c in near[:10])
+    raise Trouble((f"{len(hits)} chats are called {want!r}. Use the phone number." if hits else f"You have no chat called {want!r}. Use the full name or the phone number, as they appear in WhatsApp.") + ("\n" + names if names else ""))
+
+
+def tag(text, people):
+    """'@Ann hi' -> ('@1555 hi', ['1555@c.us']). people is [(name, id)]. The longest name wins; a name two people share is refused."""
+    names = {}
+    for name, who in people:
+        names.setdefault(name.strip().lower(), set()).add(who)
+    ids = []
+
+    def swap(m):
+        rest = text[m.end():].lower()
+        for name in sorted(names, key=len, reverse=True):
+            if len(name) > 1 and rest.startswith(name) and not rest[len(name):len(name) + 1].isalnum():
+                if len(names[name]) > 1:
+                    raise Trouble(f"Two people here are called {name!r}. Use the full name after the @.")
+                who = next(iter(names[name]))
+                ids.append(who)
+                return f"\0{who.split('@')[0]}\0{len(name)}\0"
+        if rest[:1].isalpha():
+            word = re.match(r"\w+", text[m.end():])[0]
+            raise Trouble(f"Nobody in this group is called {word!r}, so the tag wouldn't work. Fix the name or drop the @.")
+        return m[0]
+
+    marked = re.sub(r"(?<![^\s(])@", swap, text)
+    out, i = "", 0
+    for m in re.finditer(r"\0(\d+)\0(\d+)\0", marked):
+        out += marked[i:m.start()] + "@" + m[1]
+        i = m.end() + int(m[2])
+    return out + marked[i:], ids
+
+
+def tagged(page, chat, text):
+    if not chat["group"] or "@" not in text:
+        return text, []
+    people = page.js("""id => { const C = require('WAWebCollections');
+      return (C.Chat.get(id).groupMetadata?.participants?.getModelsArray?.() || []).flatMap(p => { const k = C.Contact.get(p.id);
+        return [k?.name, k?.pushname, k?.formattedName].filter(Boolean).map(n => [n, p.id._serialized]); }); }""", chat["id"])
+    return tag(text, people)
+
+
+def unsure(chat_id=None, add=None):
+    """Chats where a send got no tick. Another send there could arrive twice, so it waits until the person has looked."""
+    try:
+        with open(UNSURE) as f:
+            known = json.load(f)
+    except FileNotFoundError:
+        known = {}
+    if add is None:
+        return known.get(chat_id)
+    known.pop(chat_id, None) if not add else known.update({chat_id: add})
+    with open(UNSURE, "w") as f:
+        json.dump(known, f)
+
+
+def ready(chat, checked):
+    if checked:
+        unsure(chat["id"], "")
+    if unsure(chat["id"]):
+        raise Trouble(f"The last send to {chat['name']} wasn't confirmed, so this one could arrive on top of it. Look at the chat, then run this again with --checked.")
+
+
+MINE = "const C = require('WAWebCollections'), mine = C.Chat.get(a.id).msgs.getModelsArray().filter(m => m.id.fromMe);"
+
+
+def deliver(page, job):
+    """Send one message or file, and wait for the tick that says WhatsApp has it."""
+    chat, text, path = job["chat"], job["text"], job.get("file")
+    body, ids = (text, []) if path else tagged(page, chat, text)
+    photo = bool(path) and bool(re.search(r"\.(jpe?g|png)$", path, re.I))
+    a = dict(id=chat["id"], text=body, tags=ids, name=os.path.basename(path or ""), kind="image" if photo else "document" if path else "chat")
+    problem = page.js("a => {" + MINE + """
+      const day = mine.filter(m => m.t > Date.now() / 1000 - 86400);
+      if (day.some(m => m.ack < 1)) return 'an earlier message there still has no tick';
+      if (a.kind === 'document' ? day.some(m => m.type === 'document' && m.filename === a.name) : a.text && day.some(m => m.type === a.kind && (m.caption || m.body || '').trim() === a.text))
+        return 'the same message went there in the last 24 hours';
+      return ''; }""", a)
+    if problem:
+        raise Trouble(f"Not sent to {chat['name']}: {problem}.")
+    a["before"] = page.js("a => {" + MINE + " return mine.map(m => m.id.id); }", a)
+    try:
+        if path:
+            attach(page, a, path)
+        else:
+            page.js("""async a => { const C = require('WAWebCollections'), l = a.tags.map(j => C.Contact.get(j).id);
+              await require('WAWebSendTextMsgChatAction').sendTextMsgToChat(C.Chat.get(a.id), a.text, l.length ? { mentionedJidList: l } : {}); }""", a)
+        end = time.time() + (120 if path else 20)
+        while time.time() < end:
+            if page.js("a => {" + MINE + " return mine.some(m => !a.before.includes(m.id.id) && m.type === a.kind && m.ack >= 1); }", a):
+                return
+            time.sleep(0.5)
+    except (RuntimeError, OSError) as e:
+        unsure(chat["id"], chat["name"])
+        raise Unsure(f"Something broke while sending to {chat['name']} ({e}). Look at the chat before trying again.")
+    unsure(chat["id"], chat["name"])
+    raise Unsure(f"WhatsApp hasn't confirmed the message to {chat['name']}. It may still arrive. Look at the chat before trying again.")
+
+
+def attach(page, a, path):
+    """Files go through WhatsApp's Attach menu, the same way a person sends them."""
+    item = "/^Photos (&|and) videos$/i" if a["kind"] == "image" else "/^Document$/i"
+    find_item = f"() => [...document.querySelectorAll('[role=menuitem]')].find(e => {item}.test(e.getAttribute('aria-label') || ''))"
+    caption = "() => [...document.querySelectorAll('[contenteditable=true]')].find(e => /caption/i.test(e.getAttribute('aria-label') || e.getAttribute('aria-placeholder') || ''))"
+    is_open = "id => require('WAWebCollections').Chat.getActive()?.id._serialized === id"
+    if page.js("() => document.visibilityState") != "visible":
+        raise Trouble("Files can only be sent while the Mac is awake and unlocked. Nothing was sent.")
+    # WhatsApp reuses a preview that is still open or closing, and then sends the earlier file a second time
+    page.until(f"() => !({caption})()", None, 10, "an earlier file preview to close")
+    page.cdp("Page.enable")
+    page.cdp("Page.setInterceptFileChooserDialog", enabled=True)
+    page.js("async id => { await require('WAWebCmd').Cmd.openChatBottom({ chat: require('WAWebCollections').Chat.get(id) }); }", a["id"])
+    page.until(is_open, a["id"], 10, "the chat to open")
+    page.until("() => !![...document.querySelectorAll('footer button')].find(b => b.getAttribute('aria-label') === 'Attach')", None, 10, "the Attach button")
+    page.js("() => [...document.querySelectorAll('footer button')].find(b => b.getAttribute('aria-label') === 'Attach').click()")
+    page.until(f"() => !!({find_item})()", None, 5, "the Attach menu")
+    page.events.clear()
+    page.js(f"() => ({find_item})().click()")
+    end = time.time() + 10
+    while not any(e.get("method") == "Page.fileChooserOpened" for e in page.events):
+        if time.time() > end:
+            raise Trouble("WhatsApp didn't ask for the file. Nothing was sent.")
+        page.js("() => 0")  # reading any answer also collects the events before it
+        time.sleep(0.2)
+    node = next(e for e in page.events if e.get("method") == "Page.fileChooserOpened")["params"]["backendNodeId"]
+    page.cdp("DOM.setFileInputFiles", files=[path], backendNodeId=node)
+    page.until(f"() => !!({caption})()", None, 30, "the file preview")
+    if a["text"]:
+        page.js(f"() => ({caption})().focus()")
+        page.cdp("Input.insertText", text=a["text"])
+    button = "() => [...document.querySelectorAll('[role=button], button')].find(b => /^Send( \\d+ selected)?$/.test(b.getAttribute('aria-label') || ''))"
+    page.until(f"() => !!({button})()", None, 5, "the Send button")
+    label, words = page.js(f"() => [({button})().getAttribute('aria-label'), ({caption})().innerText]")
+    if label not in ("Send", "Send 1 selected") or words.split() != a["text"].split():
+        raise Trouble("The file preview didn't show just this file and caption. Nothing was sent.")
+    if not page.js(is_open, a["id"]):
+        raise Trouble("The wrong chat was open. Nothing was sent.")
+    page.js(f"() => ({button})().click()")
+    with contextlib.suppress(Trouble):  # it is sent by now, and the tick decides
+        page.until(f"() => !({caption})()", None, 10, "the preview to close")
+
+
+def edit(page, chat, old, text):
+    body, ids = tagged(page, chat, text)
+    r = page.js("async a => {" + MINE + """
+      const Cap = require('WAWebMsgActionCapability'), words = m => m.type === 'chat' ? m.body || '' : m.caption || '';
+      const m = mine.filter(m => words(m).startsWith(a.old)).pop();
+      if (!m) return { problem: 'none of your messages there starts with that' };
+      if (!(m.type === 'chat' ? Cap.canEditText(m) : Cap.canEditCaption(m))) return { problem: 'WhatsApp no longer allows editing it (about 15 minutes after sending)' };
+      const was = words(m), l = a.tags.map(j => C.Contact.get(j).id);
+      await require('WAWebSendMessageEditAction').sendMessageEdit(m, a.text, l.length ? { mentionedJidList: l } : {});
+      for (let i = 0; i < 40; i++) { if (words(m) === a.text && m.latestEditMsgKey) return { was }; await new Promise(r => setTimeout(r, 500)); }
+      return { was, slow: true }; }""", dict(id=chat["id"], old=old, text=body, tags=ids))
+    if r.get("problem"):
+        raise Trouble(f"Not edited: {r['problem']}.")
+    if r.get("slow"):
+        raise Unsure(f"WhatsApp hasn't confirmed the edit in {chat['name']}. Look at the chat before trying again.")
+    print(f"Edited in {chat['name']}. It said: {r['was']}")
+
+
+def about(page, text):
+    now = page.js("""async t => { await require('WAWebTextStatusAction').setMyTextStatus({ text: t, emoji: null, duration: -1 });
+      const me = require('WAWebContactCollection').ContactCollection.getMeContact().id;
+      return (await require('WAWebContactTextStatusBridge').getTextStatus(me, 0)).text; }""", text)
+    if now != text:
+        raise Unsure(f"Your About now reads {now!r}, which isn't what was asked for.")
+
+
+# --- Scheduling, with launchd
+
+def due(text):
+    try:
+        t = datetime.datetime.strptime(text, "%Y-%m-%d %H:%M")
+    except ValueError:
+        raise argparse.ArgumentTypeError("write the time as 'YYYY-MM-DD HH:MM', in this Mac's time zone")
+    if not 0 < (t - datetime.datetime.now()).total_seconds() < 300 * 86400:  # launchd has no year, so a year ahead would be ambiguous
+        raise argparse.ArgumentTypeError("the time must be in the future, and less than 300 days away")
+    return t
+
+
+def job_file(id):
+    return os.path.join(JOBS, id, "job.json")
+
+
+def save(job):
+    with open(job_file(job["id"]), "w") as f:
+        json.dump(job, f)
+
+
+def schedule(job, at):
+    job.update(id=uuid.uuid4().hex[:6], at=at.strftime("%Y-%m-%d %H:%M"), state="waiting")
+    folder = os.path.join(JOBS, job["id"])
+    os.makedirs(folder, mode=0o700)
+    if job.get("file"):  # a copy, because launchd can't read Downloads or Documents
+        job["file"] = shutil.copy(job["file"], folder)
+    me = shutil.copy(os.path.abspath(__file__), os.path.join(folder, "wa-send"))  # so updating the plugin can't break it
+    save(job)
+    os.makedirs(AGENTS, exist_ok=True)
+    label = f"com.wa-inbox.{job['id']}"
+    plist = os.path.join(AGENTS, label + ".plist")
+    with open(plist, "wb") as f:
+        # RunAtLoad catches a time that passed while the Mac was off. Loading it now is harmless: run() sees it isn't due.
+        plistlib.dump({"Label": label, "ProgramArguments": [sys.executable, me, "run", job["id"]], "RunAtLoad": True,
+                       "StartCalendarInterval": {"Month": at.month, "Day": at.day, "Hour": at.hour, "Minute": at.minute}}, f)
+    r = subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", plist], capture_output=True, text=True)
+    if r.returncode:
+        cancel(job["id"])
+        raise Trouble(f"macOS refused to schedule it: {r.stderr.strip()}")
+    print(f"Scheduled for {at:%a %d %b %H:%M} [{job['id']}]. The Mac has to be on and awake. To stop it: wa-send cancel {job['id']}")
+
+
+def cancel(id):
+    if not re.fullmatch(r"[0-9a-f]{6}", id) or not os.path.exists(job_file(id)):
+        raise Trouble(f"Nothing is scheduled as {id!r}. Run: wa-send scheduled")
+    shutil.rmtree(os.path.join(JOBS, id))
+    unload(id)
+
+
+def unload(id):
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(os.path.join(AGENTS, f"com.wa-inbox.{id}.plist"))
+    subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}/com.wa-inbox.{id}"], capture_output=True)  # ends this process too, if launchd started it
+
+
+def jobs():
+    for id in sorted(os.listdir(JOBS)) if os.path.isdir(JOBS) else []:
+        with contextlib.suppress(OSError, ValueError):
+            with open(job_file(id)) as f:
+                yield json.load(f)
+
+
+def notify(text):
+    subprocess.run(["osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "WhatsApp"', "-e", "end run", text], capture_output=True)
+
+
+def run(id):
+    """launchd calls this at the scheduled time, and once when it is loaded."""
+    job = next((j for j in jobs() if j["id"] == id), None)
+    if not job or job["state"] != "waiting":
+        return
+    late = (datetime.datetime.now() - datetime.datetime.strptime(job["at"], "%Y-%m-%d %H:%M")).total_seconds()
+    if late < 0:
+        return
+    who = job["chat"]["name"] if job["what"] == "message" else "your About"
+    job["state"] = "started, and not confirmed yet. If that time is long past, look at the chat"  # so a crash can't lead to a second send
+    save(job)
+    try:
+        if late > LATE:
+            raise Trouble("The Mac was off or asleep at that time.")
+        for left in (2, 1, 0):
+            try:
+                if job.get("app"):
+                    deliver_app(job, check=False)
+                else:
+                    with whatsapp() as page:
+                        about(page, job["text"]) if job["what"] == "about" else deliver(page, job)
+                break
+            except Trouble:
+                if not left:
+                    raise
+                time.sleep(60)
+    except Exception as e:
+        job["state"] = f"not sent: {e}" if isinstance(e, Trouble) else str(e)
+        save(job)
+        notify(f"Scheduled message for {who}: {job['state']}")
+    else:
+        notify(f"Scheduled message for {who} is sent.")
+        shutil.rmtree(os.path.join(JOBS, id))
+    unload(id)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="wa-send", description="Send WhatsApp messages from your account, one chat at a time.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("connect", help="set up sending, once")
+    s.add_argument("--chrome", action="store_true", help="link WhatsApp Web in Chrome, for files, groups, edits and the About line")
+    s = sub.add_parser("message", help="send a message or a file to one chat")
+    s.add_argument("chat", help="the chat's full name, or its phone number")
+    s.add_argument("--text", default="", help="the message, or the file's caption. In a group, @Name tags that person")
+    s.add_argument("--file", help="a photo or document to send")
+    s.add_argument("--at", type=due, help="send it later: 'YYYY-MM-DD HH:MM'")
+    s.add_argument("--checked", action="store_true", help="you looked at the chat after a send that wasn't confirmed")
+    s = sub.add_parser("edit", help="change a message you sent in the last 15 minutes")
+    s.add_argument("chat")
+    s.add_argument("--old", required=True, help="how the message starts now")
+    s.add_argument("--text", required=True, help="the whole new message")
+    s = sub.add_parser("about", help="change the About line on your profile")
+    s.add_argument("--text", required=True)
+    s.add_argument("--at", type=due)
+    sub.add_parser("scheduled", help="list what is waiting to be sent, and what couldn't be")
+    s = sub.add_parser("cancel", help="drop a scheduled message")
+    s.add_argument("id")
+    s = sub.add_parser("run")
+    s.add_argument("id")
+    a = p.parse_args(argv)
+    if a.cmd == "run":
+        return run(a.id)
+    if a.cmd == "cancel":
+        cancel(a.id)
+        return print("Cancelled.")
+    if a.cmd == "scheduled":
+        found = sorted(jobs(), key=lambda j: j["at"])
+        for j in found:
+            print(f"{j['at']}  [{j['id']}]  " + (j["chat"]["name"] if j["what"] == "message" else "About line") + ": " + " / ".join(j["text"].split("\n"))
+                  + (f"  (file {os.path.basename(j['file'])})" if j.get("file") else "") + ("" if j["state"] == "waiting" else f"\n    {j['state']}"))
+        return None if found else print("Nothing is scheduled.")
+    if a.cmd == "about" and not 0 < len(a.text) <= 139:
+        raise Trouble("The About line can have 1 to 139 characters.")
+    if a.cmd == "message":
+        a.text = a.text.strip()
+        if a.file:
+            a.file = os.path.abspath(os.path.expanduser(a.file))
+            if not os.path.isfile(a.file):
+                raise Trouble(f"There is no file at {a.file}")
+        elif not a.text:
+            raise Trouble("There is nothing to send. Use --text or --file.")
+    if a.cmd == "connect" and not a.chrome:
+        if has_shortcut():
+            return print("Ready to send texts through the WhatsApp Mac app.")
+        add_shortcut()
+        return print("A Shortcuts window is open. Click Add Shortcut. The first time you send, macOS asks for permission: choose Always Allow.")
+    if a.cmd == "message" and not a.file and has_shortcut():
+        try:
+            chat = app_chat(a.chat)
+        except Trouble:
+            raise
+        except Exception as e:  # the reader's own Trouble: no access to the database
+            raise Trouble(str(e))
+        if chat:
+            ready(chat, a.checked)
+            job = dict(what="message", chat=chat, text=a.text, app=True)
+            if a.at:
+                return schedule(job, a.at)
+            deliver_app(job)
+            return print(f"Sent to {chat['name']} (+{chat['phone']}).")
+    with whatsapp(link=a.cmd == "connect") as page:
+        if a.cmd == "connect":
+            return print("Linked. Chrome will open for a few seconds when a send needs it.")
+        if a.cmd == "about":
+            job = dict(what="about", text=a.text)
+            if a.at:
+                return schedule(job, a.at)
+            about(page, a.text)
+            return print("Your About line is changed.")
+        chat = find(page, a.chat)
+        if a.cmd == "edit":
+            return edit(page, chat, a.old, a.text)
+        ready(chat, a.checked)
+        job = dict(what="message", chat=chat, text=a.text, file=a.file)
+        if a.at:
+            if not a.file:
+                tagged(page, chat, a.text)  # a wrong tag should fail now, while someone can fix it
+            return schedule(job, a.at)
+        deliver(page, job)
+        print(f"Sent to {chat['name']}" + (f" (+{chat['phone']})" if chat["phone"] else "") + ".")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Trouble, Unsure, RuntimeError, OSError) as e:
+        sys.exit(str(e))
+    except KeyboardInterrupt:
+        sys.exit(130)
