@@ -3,7 +3,7 @@ name: send
 description: Send, edit or schedule a WhatsApp message from the user's account, tag people in a group, send a file or photo, or change their WhatsApp About line. Use when they ask to send a draft, fix a message they just sent, send something later, or see or cancel scheduled messages.
 ---
 
-`wa-send` writes to the user's WhatsApp. The user is asked to allow each command, and sees it as you wrote it, so put the full chat name and the full text in it.
+`wa-send` writes to the user's WhatsApp. Unless they turned that off, the user is asked to allow each command and sees it as you wrote it, so put the full chat name and the full text in it.
 
 | Command | What it does |
 |---|---|

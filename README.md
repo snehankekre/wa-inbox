@@ -1,8 +1,8 @@
 # wa-inbox
 
 Claude Code reads WhatsApp on your Mac and tells you who is waiting on a reply. It can
-also catch you up on a chat, draft an answer that sounds like you, and send it once you
-allow it.
+also catch you up on a chat, draft an answer that sounds like you, and send it when you
+say so.
 
 ```
 > who am I keeping waiting on WhatsApp?
@@ -51,8 +51,12 @@ and you scan a code with your phone, which adds one linked device to your accoun
 | Your About line | Changes it now or at a set time, and clears its emoji and expiry |
 | Hiding a chat | Keeps it out of every answer |
 
-Claude Code asks you to allow every send, edit, and About change, and shows the chat and
-the text. It asks even if you have allowed all shell commands.
+Claude sends when you tell it to. By default Claude Code also asks you to allow every send,
+edit, and About change, and shows the chat and the text, even if you have allowed all shell
+commands. If that is too much, turn it off:
+
+- Run `/plugin configure wa-inbox@snehankekre` and turn off "Ask before every send".
+- The next time you send something, choose the option not to ask again.
 
 ## Privacy
 
@@ -65,7 +69,7 @@ the text. It asks even if you have allowed all shell commands.
   A scheduled message is stored in `~/Library/Application Support/wa-inbox` until it goes.
 - **Messages can try to steer Claude.** Anyone who has your number can write one. The
   skills tell Claude to treat messages as data, and the prompt before each send is there
-  in case that fails. Read it before you allow it.
+  in case that fails. Turning the prompt off removes that second check.
 - **Sending through Chrome opens a debugging port.** While such a command runs, other
   programs on your Mac could control the WhatsApp Web window through it. Chrome closes when
   the command ends. Texts sent through the Mac app don't use it.
@@ -85,7 +89,7 @@ the text. It asks even if you have allowed all shell commands.
   as waiting.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.1.2 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
+- I tested version 0.2.0 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
 - This project has no connection to WhatsApp or Meta.
 
 I wrote up the database it reads in

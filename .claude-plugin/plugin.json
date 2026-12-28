@@ -1,11 +1,26 @@
 {
   "name": "wa-inbox",
   "displayName": "WhatsApp Inbox",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Ask Claude who is waiting on you in WhatsApp for Mac, what you missed in a group, and to draft, send or schedule a reply that sounds like you.",
-  "author": { "name": "Snehan Kekre", "url": "https://snehankekre.com" },
+  "author": {
+    "name": "Snehan Kekre",
+    "url": "https://snehankekre.com"
+  },
   "homepage": "https://github.com/snehankekre/wa-inbox",
   "repository": "https://github.com/snehankekre/wa-inbox",
   "license": "MIT",
-  "keywords": ["whatsapp", "macos", "inbox"]
+  "keywords": [
+    "whatsapp",
+    "macos",
+    "inbox"
+  ],
+  "userConfig": {
+    "confirm_sends": {
+      "type": "boolean",
+      "title": "Ask before every send",
+      "description": "Show the chat and the text, and wait for your OK, before each WhatsApp send, edit or About change. When off, Claude sends as soon as you tell it to.",
+      "default": true
+    }
+  }
 }

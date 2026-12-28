@@ -164,8 +164,8 @@ class MacApp(Home):
 
 
 class Hook(unittest.TestCase):
-    def decide(self, command):
-        r = subprocess.run([os.path.join(ROOT, "hooks", "confirm.sh")], input=json.dumps(dict(tool_name="Bash", tool_input=dict(command=command))), capture_output=True, text=True)
+    def decide(self, command, setting="true"):
+        r = subprocess.run([os.path.join(ROOT, "hooks", "confirm.sh")], env=dict(os.environ, CLAUDE_PLUGIN_OPTION_CONFIRM_SENDS=setting), input=json.dumps(dict(tool_name="Bash", tool_input=dict(command=command))), capture_output=True, text=True)
         self.assertEqual(r.returncode, 0)
         return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout else None
 
@@ -174,6 +174,10 @@ class Hook(unittest.TestCase):
             self.assertEqual(self.decide(command), "ask", command)
         for command in ("wa-send scheduled", "wa-inbox read Ann", "ls"):
             self.assertIsNone(self.decide(command), command)
+
+    def test_the_setting_turns_it_off(self):
+        self.assertIsNone(self.decide("wa-send message Ann --text hi", setting="false"))
+        self.assertEqual(self.decide("wa-send message Ann --text hi", setting=""), "ask")
 
 
 if __name__ == "__main__":
