@@ -48,7 +48,7 @@ and you scan a code with your phone, which adds one linked device to your accoun
 | Sending | One message, photo, or document to one chat. `@Name` tags people in a group |
 | Editing | Changes a message within about 15 minutes of sending it, which is WhatsApp's limit |
 | Scheduling | Sends at a set time, if the Mac is on and awake. A message more than an hour late is dropped, and you get a notification |
-| Your About line | Changes it now or at a set time |
+| Your About line | Changes it now or at a set time, and clears its emoji and expiry |
 | Hiding a chat | Keeps it out of every answer |
 
 Claude Code asks you to allow every send, edit, and About change, and shows the chat and
@@ -85,7 +85,7 @@ the text. It asks even if you have allowed all shell commands.
   as waiting.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.1.1 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
+- I tested version 0.1.2 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
 - This project has no connection to WhatsApp or Meta.
 
 I wrote up the database it reads in

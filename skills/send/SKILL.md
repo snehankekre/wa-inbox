@@ -11,7 +11,7 @@ description: Send, edit or schedule a WhatsApp message from the user's account, 
 | `... --file "<path>"` | Send a photo or document. `--text` is the caption, and tags don't work in it |
 | `... --at "2027-01-04 08:00"` | Send it later, in this Mac's time zone. Also works with `about` |
 | `wa-send edit "<chat>" --old "<how it starts now>" --text "<whole new text>"` | Change a message sent in the last 15 minutes |
-| `wa-send about --text "<text>"` | Change the About line, up to 139 characters |
+| `wa-send about --text "<text>"` | Change the About line, up to 139 characters. This clears its emoji and expiry, so say so first |
 | `wa-send scheduled`, `wa-send cancel <id>` | List or drop scheduled messages |
 | `wa-send connect` | Set up sending, once. It opens a shortcut for the user to add |
 | `wa-send connect --chrome` | Link WhatsApp Web with a code the user scans, for files, groups, edits and the About line. Run it with a timeout of at least 150 seconds |

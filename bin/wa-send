@@ -205,17 +205,17 @@ STATE = """() => { try {
 return location.pathname.startsWith('/login') || document.querySelector('canvas') ? 'unlinked' : 'loading'; }"""
 
 
-def settle(page):
+def steady(page, function, arg=None):
     """Names load after WhatsApp Web says it is ready. Until they stop changing, a name can be missing, or look like it belongs to one person when two have it."""
-    names, since, end = None, time.time(), time.time() + 60
+    last, since, end = None, time.time(), time.time() + 60
     while time.time() < end:
-        now = page.js("() => { const a = require('WAWebCollections').Chat.getModelsArray(); return a.length ? a.map(c => c.id._serialized + c.formattedTitle).sort().join() : ''; }")
-        if now != names:
-            names, since = now, time.time()
+        now = page.js(function, arg)
+        if now != last:
+            last, since = now, time.time()
         elif now and time.time() - since > 3:
-            return
+            return now
         time.sleep(0.5)
-    raise Trouble("Your chats are still loading in WhatsApp Web. Nothing was sent. Try again in a minute.")
+    raise Trouble("Names are still loading in WhatsApp Web. Nothing was sent. Try again in a minute.")
 
 
 @contextlib.contextmanager
@@ -268,7 +268,7 @@ def whatsapp(link=False):
                 time.sleep(0.5)
             with open(os.path.join(HOME, "linked"), "w"):
                 pass
-            settle(page)
+            steady(page, "() => require('WAWebCollections').Chat.getModelsArray().map(c => c.id._serialized + c.formattedTitle).sort()")
             yield page
         finally:
             with contextlib.suppress(Exception):
@@ -327,10 +327,10 @@ def tag(text, people):
 def tagged(page, chat, text):
     if not chat["group"] or "@" not in text:
         return text, []
-    people = page.js("""id => { const C = require('WAWebCollections');
+    return tag(text, steady(page, """id => { const C = require('WAWebCollections'), me = require('WAWebContactCollection').ContactCollection.getMeContact();
+      const mine = [me.id, me.phoneNumber].map(x => x?._serialized || x);
       return (C.Chat.get(id).groupMetadata?.participants?.getModelsArray?.() || []).flatMap(p => { const k = C.Contact.get(p.id);
-        return [k?.name, k?.pushname, k?.formattedName].filter(Boolean).map(n => [n, p.id._serialized]); }); }""", chat["id"])
-    return tag(text, people)
+        return mine.includes(p.id._serialized) ? [] : [k?.name, k?.pushname, k?.formattedName].filter(Boolean).map(n => [n, p.id._serialized]); }); }""", chat["id"]))
 
 
 def unsure(chat_id=None, add=None):
