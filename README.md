@@ -32,8 +32,9 @@ linked to your phone.
 
 If your company manages Claude, an admin may have to allow extensions.
 
-The app doesn't update this extension by itself. It looks for a new version once a day, and
-Claude tells you when there is one. Say "update it", then click Update.
+**Updates in the Claude app:** the first time you use it each day, it checks GitHub for a new
+version, and Claude tells you if there is one. Say "update it", click Update in the window
+that opens, and start a new chat. Your settings and the shortcut stay as they are.
 
 **In Claude Code** 2.1.292 or later:
 
@@ -48,8 +49,9 @@ macOS guards WhatsApp's folder. If the first try fails, the message names the ap
 under System Settings > Privacy & Security > Full Disk Access. In Claude Code, macOS may also
 offer to install the command line developer tools. Accept, because Python comes with them.
 
-To send texts, ask Claude to set up sending. It opens a shortcut called "wa-inbox message"
-for you to add, and macOS asks for permission on the first send. Choose Always Allow.
+The first time you send a text, a shortcut called "wa-inbox message" opens. Click Add
+Shortcut and ask Claude to send it again. When macOS asks for permission, choose Always
+Allow. In Claude Code, ask Claude to set up sending first.
 
 The Mac app's send action only takes plain text. For files, tags, replies to one message, edits,
 and the About line you also need Google Chrome, Edge, or Brave. Claude opens WhatsApp Web there
@@ -102,7 +104,7 @@ The next time you send something, choose the option not to ask again.
 - WhatsApp has no public API for a personal account. This depends on how the Mac
   app stores data and how WhatsApp Web is built, and an update can break either part.
 - Shortcuts says the send action "won't be supported in future versions". If Apple removes
-  it, texts can go through Chrome as well.
+  it, texts will need Chrome too.
 - It reads the text and captions of messages. Photos and voice notes show up as `[photo]`
   and `[voice note]`.
 - A reaction doesn't count as a reply, so a chat you answered with a thumbs up still shows
@@ -117,15 +119,14 @@ I wrote up the database it reads in
 
 ## Remove it
 
-In the Claude app, open Settings > Extensions and uninstall it. In Claude Code, run
+In the Claude app, open Settings, find Extensions, and uninstall it. In Claude Code, run
 `claude plugin uninstall wa-inbox@snehankekre`. Then delete what it stored:
 
 ```sh
 rm -r ~/Library/"Application Support"/wa-inbox ~/.config/wa-inbox
 ```
 
-Cancel scheduled messages first by asking Claude, and delete "wa-inbox message" in
-the
+Cancel scheduled messages first by asking Claude, and delete "wa-inbox message" in the
 Shortcuts app. If you linked Chrome, sign it out on your phone under Settings > Linked
 devices.
 
