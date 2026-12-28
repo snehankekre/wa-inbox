@@ -120,6 +120,38 @@ class Schedule(Home):
         self.assertIsNone(wa.unsure("1@c.us"))
 
 
+class Actions(Home):
+    """Reactions, forwarding and taking back, with a stand-in for the page."""
+
+    def page(self, answer):
+        self.asked = []
+
+        def js(function, arg=None):
+            self.asked.append((function, arg))
+            return dict(id="KEY", who="Ann", said="hello there") if "canReplyMsg" in function else answer
+        return SimpleNamespace(js=js)
+
+    def test_each_one_is_found_in_the_shared_file(self):
+        for name, call in (("react", "sendReactionToMsg"), ("unsend", "sendRevokeMsgs"), ("forward", "forwardMessagesToChats")):
+            body = wa.action(name)
+            self.assertTrue(body.startswith("async a => {") and body.endswith("}") and call in body, name)
+
+    def test_acts_on_the_message_that_was_found(self):
+        page = self.page({})
+        m, unclear = wa.act(page, "react", ANN, "hello", "No reaction in", emoji="x")
+        self.assertEqual((m["said"], unclear, self.asked[-1][1]), ("hello there", False, dict(id=ANN["id"], key="KEY", emoji="x")))
+
+    def test_a_scheduled_reply_needs_no_database(self):
+        self.patch(reader=lambda: self.fail("the scheduled copy has no reader next to it"))
+        page = self.page({})
+        wa.quoted(page, ANN, dict(stanza="ABC"))
+        self.assertEqual((self.asked[-1][1]["stanza"], self.asked[-1][1]["days"]), ("ABC", 60))
+
+    def test_a_refusal_is_an_error(self):
+        with self.assertRaises(wa.Trouble):
+            wa.act(self.page(dict(problem="no longer allowed")), "unsend", ANN, "hello", "Nothing was taken back in")
+
+
 class MacApp(Home):
     """deliver_app against a made-up database, with a shortcut that 'sends' by adding a row."""
 
@@ -177,7 +209,7 @@ class Hook(unittest.TestCase):
         return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout else None
 
     def test_asks_only_for_commands_that_write(self):
-        for command in ("wa-send message Ann --text hi", '"/a b/bin/wa-send" edit Ann', "true && '/x/wa-send' about --text x"):
+        for command in ("wa-send message Ann --text hi", '"/a b/bin/wa-send" edit Ann', "true && '/x/wa-send' about --text x", "wa-send unsend Ann --message hi", "wa-send forward Ann --message hi --to Bob", "wa-send react Ann --message hi --emoji x"):
             self.assertEqual(self.decide(command), "ask", command)
         for command in ("wa-send scheduled", "wa-inbox read Ann", "ls"):
             self.assertIsNone(self.decide(command), command)

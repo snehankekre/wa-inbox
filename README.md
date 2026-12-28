@@ -72,9 +72,9 @@ Shortcut and ask Claude to send it again. When macOS asks for permission, choose
 Allow. In Claude Code, ask Claude to set up sending first.
 
 The Mac app's send action only takes plain text. On a Mac, for files, tags, replies to one
-message, edits, and the About line you also need Google Chrome, Edge, or Brave. Claude opens
-WhatsApp Web there and you scan a code with your phone, which adds one linked device to your
-account.
+message, reactions, forwarding, editing or deleting a message, and the About line you also
+need Google Chrome, Edge, or Brave. Claude opens WhatsApp Web there and you scan a code with
+your phone, which adds one linked device to your account.
 
 ## What it does
 
@@ -83,22 +83,27 @@ account.
 | Who is waiting | Lists chats where the other person wrote last and you haven't reacted. In groups it counts only messages that tag you or reply to you |
 | What you missed | Reads one chat back to the day you name, or everything new in all your groups at once, with who reacted and how |
 | A photo | Looks at it, so you can ask what a slip, a screenshot, or a picture says |
-| A voice note | Writes out what was said, in the language it was said in. Claude app only |
+| A document | Reads PDF, Word, Excel, and text files. A scanned PDF comes up as pictures, four pages at a time, and so does any PDF if you ask to see a signature or a stamp |
+| A video | Looks at six pictures spread over it, and writes out what is said |
+| A voice note | Writes out what was said, in the language it was said in |
 | Another voice model | Say "use the large voice model" or "use the small one" to switch, and back again |
 | Searching | Finds messages with the words you give, in every chat |
 | A draft | Reads the chat and your past messages in it, and matches your language, length, and greeting |
 | A watch | Reports new messages for you until the session ends. Claude Code on a Mac only |
 | Sending | One message, photo, or document to one chat. `@Name` tags people in a group |
 | Replying | Quotes one message from the last 7 days, which you name by some of its words |
+| Reacting | Puts an emoji on a message, or takes your reaction back |
+| Forwarding | Sends one message, photo, or file on to one other chat |
+| Deleting a message | Takes back a message you sent, for everyone, within about two and a half days. WhatsApp leaves a note that something was deleted |
 | Editing | Changes a message within about 15 minutes of sending it, which is WhatsApp's limit |
-| Scheduling | Sends at a set time, if the Mac is on and awake. A message more than an hour late is dropped, and you get a notification. The Claude app can schedule only texts, and on a Mac only without tags. On Windows, Claude has to be running at that time, and there is no notification |
+| Scheduling | Sends at a set time, if the Mac is on and awake. A message more than an hour late is dropped, and you get a notification. Files, replies, and tags can wait too. On a Mac, the Claude app has to be running for those, and it can be closed for a plain text. On Windows it has to be running for all of them |
 | Your scheduled messages | Lists what is waiting and what didn't go out, and cancels one |
 | Your About line | Changes it, and clears its emoji and expiry |
 | Hiding a chat | Keeps it out of every answer |
 
 Claude sends when you tell it to. The Claude app also asks before it uses a tool, and you
-can choose to always allow one. Claude Code on Windows does the same. On a Mac, Claude Code asks before every send, edit, and About change,
-and shows the chat and the text, even if you have allowed all shell commands. To turn that
+can choose to always allow one. Claude Code on Windows does the same. On a Mac, Claude Code asks before
+every send, edit, reaction, forward, deletion, and About change, and shows the chat and the text, even if you have allowed all shell commands. To turn that
 off, run `/plugin configure wa-inbox@snehankekre` and switch off "Ask before every send".
 The next time you send something, choose the option not to ask again.
 
@@ -135,22 +140,25 @@ The next time you send something, choose the option not to ask again.
 
 - On Windows, it has the messages WhatsApp copies over when you link it, which can leave out
   the oldest ones.
-- On Windows, WhatsApp's servers drop photos and voice notes after about two weeks. It then
+- On Windows, WhatsApp's servers drop photos, voice notes, and files after about two weeks. It then
   asks your phone to send them again, which works if the phone is online and still has them.
 - WhatsApp has no public API for a personal account. This depends on how the Mac
   app stores data and how WhatsApp Web is built, and an update can break either part.
 - Shortcuts says the send action "won't be supported in future versions". If Apple removes
   it, texts will need Chrome too.
-- On a Mac, it opens a photo or voice note only if WhatsApp has downloaded it. If it hasn't,
-  open it once in WhatsApp. Videos, stickers, and documents show only their name or caption.
+- On a Mac, it opens a photo, video, voice note, or document only if WhatsApp has downloaded it.
+  If it hasn't, open it once in WhatsApp. PowerPoint files, old Excel files (.xls), and zip files
+  show only their name, and on Windows so do old Word files (.doc). Pictures inside a Word or
+  Excel file aren't shown. On Windows, files over 60 MB don't open.
 - On a Mac, voice notes need an Apple chip and macOS 13.3 or later. The text can have
   mistakes, most often in names and numbers.
 - A reaction counts as your answer. If you put a thumbs up on a question, that chat no longer
-  shows as waiting, even if you still owe them something. It can't add reactions.
+  shows as waiting, even if you still owe them something.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.9.7 on macOS 15.7 with WhatsApp 27.1.19, and on Windows 11, in December
-  2026.
+- I tested version 0.10.2 on Windows 11, and on macOS 15.7 with WhatsApp 27.1.19, in December
+  2026. Reacting, forwarding, deleting a message, and scheduling a file from the Claude app are
+  tested on Windows only.
 - This project has no connection to WhatsApp or Meta.
 
 I wrote up the database it reads in
@@ -184,6 +192,7 @@ They run against a made-up database and send nothing.
 ## Build it yourself
 
 You don't need this to use it. The file you download is ready to install, with
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp) for voice notes already inside.
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) for voice notes and
+[pdf.js](https://github.com/mozilla/pdf.js) for PDFs already inside.
 `desktop/build.sh` makes that file, `dist/wa-inbox.mcpb`, and needs git and cmake to compile
 whisper.cpp the first time.

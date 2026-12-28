@@ -105,10 +105,10 @@ class Inbox(unittest.TestCase):
         self.assertIn("Nobody is waiting", self.run_it("waiting"))
 
     def test_read_shows_captions_and_only_mine(self):
-        self.say(1, "plan.pdf", kind=8, title="for Friday")
+        plan = self.say(1, "plan.pdf", kind=8, title="for Friday")
         self.say(1, "thanks!", mine=1, ago=10)
         out = self.run_it("read", "ann")
-        self.assertIn("Ann: [document] plan.pdf\n      for Friday", out)
+        self.assertIn(f"Ann: [document {plan}] plan.pdf\n      for Friday", out)
         self.assertNotIn("plan.pdf", self.run_it("read", "Ann", "--mine"))
         self.assertIn("Ann [chat 1]", self.run_it("read", "+1 555 000 0002"))
 
@@ -156,13 +156,19 @@ class Inbox(unittest.TestCase):
         self.assertIn(f"[photo {photo}] the view", out)
         self.assertIn(f"[voice note {note}]", out)
 
+    def test_words_ask_before_the_download(self):
+        note = self.say(1, None, kind=3, file=self.attach("a.opus", b"x"))
+        env = dict(self.env(), HOME=self.tmp.name, PATH="/usr/bin:/bin")
+        r = subprocess.run([*self.command, "words", str(note)], env=env, capture_output=True, text=True)
+        self.assertIn("Ask the user", r.stderr)
+
     def test_file_says_where_a_photo_is(self):
         here, missing, text = self.say(1, "", kind=1, file=self.attach("a.jpg", b"x")), self.say(1, "", kind=1, file="Media/gone.jpg"), self.say(1, "hi")
         self.assertTrue(self.run_it("file", str(here)).strip().endswith("Message/Media/a.jpg"))
         self.assertIn("isn't on this Mac yet", self.run_it("file", str(missing), fails=True))
-        self.assertIn("No photo or voice note", self.run_it("file", str(text), fails=True))
+        self.assertIn("Nothing to open", self.run_it("file", str(text), fails=True))
         self.run_it("hide", "Ann")
-        self.assertIn("No photo or voice note", self.run_it("file", str(here), fails=True))
+        self.assertIn("Nothing to open", self.run_it("file", str(here), fails=True))
 
     def test_name_must_match_one_chat(self):
         self.assertIn("Bob [chat 2]", self.run_it("read", "bob"))

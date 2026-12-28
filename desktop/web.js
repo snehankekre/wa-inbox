@@ -4,12 +4,13 @@ const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Trouble } = require('./read.js');
+const { Trouble, hiddenJids } = require('./read.js');
+const actions = require('./actions.js');
 
 const WINDOWS = process.platform === 'win32', HERE = WINDOWS ? 'PC' : 'Mac';
 const HOME = WINDOWS ? path.join(process.env.APPDATA || os.homedir(), 'wa-inbox') : path.join(os.homedir(), 'Library/Application Support/wa-inbox');
 const PROFILE = path.join(HOME, 'chrome'), LINKED = path.join(HOME, 'linked'), PORT = path.join(PROFILE, 'DevToolsActivePort');
-const BROWSERS = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'];
+const WHATSAPP = 'https://web.whatsapp.com', BROWSERS = ['Google Chrome', 'Microsoft Edge', 'Brave Browser', 'Chromium'];
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 
 class Closed extends Error {} // the person closed the window after scanning the code
@@ -26,25 +27,45 @@ class Page {
     const p = new Page(), ws = new WebSocket(url);
     await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('Chrome refused the connection')); });
     ws.onmessage = e => p.got(e.data);
-    ws.onclose = () => p.gone();
+    p.ended = new Promise(done => (ws.onclose = done));
+    p.ended.then(() => p.gone());
     p.send = text => ws.send(text);
     return p;
   }
 
-  // Over the browser's input and output, which no other program can reach. It closes when this program ends.
-  static async start(app, args) {
+  // Over the browser's input and output, which no other program can reach. It closes when this program ends. Unless it is
+  // in front, its window opens out of sight without taking the keyboard, or what someone types in Claude would go to it.
+  static async start(app, args, front) {
+    args = [...args, ...(front ? [WHATSAPP] : ['--no-startup-window'])];
     const p = new Page(), browser = spawn(app, ['--remote-debugging-pipe', ...args], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
     let text = '';
-    browser.on('error', () => p.gone()).on('exit', () => p.gone());
+    p.ended = new Promise(done => browser.on('error', done).on('exit', done));
+    p.ended.then(() => p.gone());
+    p.hangUp = () => { browser.stdio[3].destroy(); browser.stdio[4].destroy(); };
     browser.stdio[3].on('error', () => p.gone());
     browser.stdio[4].setEncoding('utf8').on('error', () => p.gone()).on('data', d => { const all = (text + d).split('\0'); text = all.pop(); all.forEach(m => p.got(m)); });
     p.send = m => browser.stdio[3].write(m + '\0');
+    if (!front) await p.cdp('Target.createTarget', { url: WHATSAPP, newWindow: true, background: true }).catch(() => {});
     for (const end = Date.now() + 40000; ; await sleep(300)) {
       const { targetInfos = [] } = await p.cdp('Target.getTargets').catch(() => ({}));
       const tab = targetInfos.find(t => t.type === 'page' && t.url.startsWith('https://web.whatsapp.com'));
-      if (tab) { p.target = tab.targetId; p.session = (await p.cdp('Target.attachToTarget', { targetId: tab.targetId, flatten: true })).sessionId; return p; }
-      if (!p.open || Date.now() > end) throw new Trouble("The browser didn't open WhatsApp Web. Check the internet connection and try again.");
+      if (tab) { p.target = tab.targetId; p.session = (await p.cdp('Target.attachToTarget', { targetId: tab.targetId, flatten: true })).sessionId; break; }
+      if (!p.open || Date.now() > end) { p.hangUp(); throw new Trouble("The browser didn't open WhatsApp Web. Try again in a minute, and check the internet connection."); }
     }
+    if (!front) {
+      await moveTo(p, { left: -32000, top: -32000 });
+      await p.cdp('Emulation.setFocusEmulationEnabled', { enabled: true }); // sending a file needs the page to have the focus
+    }
+    return p;
+  }
+
+  // A browser started while the last one is still running would hand over to it and end. Chrome can stay on after its
+  // windows have closed, and it quits once nobody is connected to it.
+  async close() {
+    this.cdp('Browser.close').catch(() => {});
+    await Promise.race([this.ended || sleep(1500), sleep(3000)]);
+    this.hangUp?.();
+    await Promise.race([this.ended, sleep(7000)]);
   }
 
   async cdp(method, params = {}) {
@@ -105,8 +126,9 @@ function whatsapp(work, link = false) {
   if (linking) return Promise.reject(new Trouble('A browser window with a code is open and waiting. On the phone: WhatsApp > Settings > Linked devices > Link a device, and scan it. Ask again once the window has gone.'));
   linking = link;
   const turn = queue.then(() => session(work, link)).finally(() => { if (link) linking = false; });
-  // It is linked, so open the window again, out of sight, for the older messages to arrive
-  queue = turn.catch(e => { if (e instanceof Closed && WINDOWS) return session(() => {}, false, true).catch(() => {}); });
+  // Once it is linked, open the window again, out of sight, for the older messages to arrive
+  const hide = () => { if (link && WINDOWS) return session(() => {}, false, true).catch(() => {}); };
+  queue = turn.then(hide, e => { if (e instanceof Closed) return hide(); });
   return turn;
 }
 
@@ -141,7 +163,7 @@ async function claim() {
 }
 
 // Everything on Windows goes through this window, so it stays open, out of sight, until it has been idle for a while.
-let kept, closing;
+let kept, closing, closed; // the page, the timer that closes it, and when that is done
 const IDLE = 10 * 60000;
 
 async function openPage(link) {
@@ -150,8 +172,9 @@ async function openPage(link) {
   const prefs = path.join(PROFILE, 'Default/Preferences'); // attaching a file finds WhatsApp's buttons by their English names
   if (!fs.existsSync(prefs)) fs.writeFileSync(prefs, JSON.stringify({ intl: { accept_languages: 'en-US,en', selected_languages: 'en-US,en' } }));
   if (WINDOWS) {
+    await closed;
     await claim();
-    return Page.start(app, [...args, `--window-position=${link ? '60,40' : '-32000,-32000'}`, 'https://web.whatsapp.com']);
+    return Page.start(app, [...args, `--window-position=${link ? '60,40' : '-32000,-32000'}`], link);
   }
   if (await pageUrl()) throw new Trouble('Another WhatsApp send is still running. Try again in a few seconds.');
   fs.rmSync(PORT, { force: true });
@@ -164,15 +187,15 @@ async function openPage(link) {
 async function session(work, link, fresh = link) { // fresh: older messages are still arriving
   if (!link && !fs.existsSync(LINKED)) throw new Trouble('This needs WhatsApp Web, which isn\'t linked yet. Use set_up with the step "chrome".');
   clearInterval(closing);
-  if (link && kept) { await kept.cdp('Browser.close').catch(() => {}); kept = null; await sleep(1500); }
+  if (link && kept) { await kept.close(); kept = null; }
   if (kept?.open && await kept.js(state).catch(() => '') === 'ready') {
     try { return await work(kept); } finally { rest(); }
   }
-  if (kept) { await kept.cdp('Browser.close').catch(() => {}); kept = null; await sleep(1500); }
+  if (kept) { await kept.close(); kept = null; }
   const page = await openPage(link);
   let ready = false, shown = false, scanned = false;
   try {
-    // the browser remembers that this window was out of sight, so put it back where the person can see the code
+    // the browser remembers that its window was out of sight, so put it back where the person can see the code
     if (link && WINDOWS) await moveTo(page, { left: 60, top: 40, width: 1000, height: 720 });
     if (link) await page.cdp('Page.bringToFront');
     for (const start = Date.now(); ; await sleep(500)) {
@@ -193,11 +216,10 @@ async function session(work, link, fresh = link) { // fresh: older messages are 
     ready = true;
     return await work(page);
   } finally {
-    if (WINDOWS && ready) {
-      if (link) await moveTo(page, { left: -32000, top: -32000 }).catch(() => {});
+    if (WINDOWS && ready && !link) {
       kept = page;
       if (fresh) rest(3 * IDLE, 180000); else rest(); // a new link is still receiving older messages, and closing it would end that
-    } else await page.cdp('Browser.close').catch(() => {});
+    } else await page.close();
   }
 }
 
@@ -213,7 +235,7 @@ function rest(wait = IDLE, hold = 0) {
     clearInterval(closing);
     const page = kept;
     kept = null;
-    page?.cdp('Browser.close').catch(() => {});
+    closed = page?.close();
   }, 500);
   closing.unref();
 }
@@ -272,20 +294,22 @@ const loadDays = (page, chat, days = 1) => page.js(async a => {
   }
 }, { id: chat.id, days });
 
-// The message to reply to, named by some of its words.
-async function quoted(page, chat, words) {
-  await loadDays(page, chat, 7);
+// The one message meant by which: some of its words, or { stanza }, its id. not says what won't happen if it isn't found.
+async function quoted(page, chat, which, not = 'Not sent to', reply = true) {
+  if (hiddenJids().size && [...hiddenJids()].some(j => j === chat.id || (chat.phone && j.split('@')[0] === chat.phone))) throw new Trouble(`${chat.name} is hidden from Claude.`);
+  const days = which.stanza ? 60 : 7;
+  await loadDays(page, chat, days);
   const q = await page.js(a => {
     const C = require('WAWebCollections'), plain = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(), want = plain(a.words);
     const words = m => (m.type === 'chat' ? m.body : m.caption || m.filename) || '';
-    const hits = C.Chat.get(a.id).msgs.getModelsArray().filter(m => plain(words(m)).includes(want)), same = hits.filter(m => plain(words(m)) === want);
-    if (!hits.length) return { problem: 'no message there from the last 7 days contains those words' };
+    const hits = C.Chat.get(a.id).msgs.getModelsArray().filter(m => (a.stanza ? m.id.id === a.stanza : plain(words(m)).includes(want))), same = hits.filter(m => plain(words(m)) === want);
+    if (!hits.length) return { problem: a.stanza ? `that one isn't among the last ${a.days} days there` : `no message there from the last ${a.days} days contains those words` };
     if (hits.length > 1 && !same.length) return { problem: `${hits.length} messages there contain those words, so use more of the one you mean` };
     const m = same.pop() || hits[0], k = C.Contact.get(m.author || m.from);
-    if (!require('WAWebMsgReply').canReplyMsg(m)) return { problem: "WhatsApp doesn't allow replies to that message" };
-    return { id: m.id.id, who: m.id.fromMe ? 'you' : k?.name || k?.pushname || 'someone', said: words(m).slice(0, 80) };
-  }, { id: chat.id, words });
-  if (q.problem) throw new Trouble(`Not sent to ${chat.name}: ${q.problem}.`);
+    if (a.reply && !require('WAWebMsgReply').canReplyMsg(m)) return { problem: "WhatsApp doesn't allow replies to that message" };
+    return { id: m.id.id, who: m.id.fromMe ? 'you' : k?.name || k?.pushname || 'someone', said: words(m).slice(0, 80) || `[${m.type}]` };
+  }, { id: chat.id, words: which.stanza ? '' : which, stanza: which.stanza, days, reply });
+  if (q.problem) throw new Trouble(`${not} ${chat.name}: ${q.problem}.`);
   return q;
 }
 
@@ -374,6 +398,29 @@ async function edit(page, chat, old, text) {
   return `Edited in ${chat.name}. It said: ${r.was}`;
 }
 
+async function react(page, chat, which, emoji) {
+  const m = await quoted(page, chat, which, 'No reaction in', false), r = await page.js(actions.react, { id: chat.id, key: m.id, emoji });
+  if (r.problem) throw new Trouble(`No reaction in ${chat.name}: ${r.problem}.`);
+  return `${emoji ? `Reacted with ${emoji} to` : 'Took back the reaction to'} the message from ${m.who} in ${chat.name}: ${m.said}`;
+}
+
+async function unsend(page, chat, which) {
+  const m = await quoted(page, chat, which, 'Nothing was taken back in', false), r = await page.js(actions.unsend, { id: chat.id, key: m.id });
+  if (r.problem) throw new Trouble(`Nothing was taken back in ${chat.name}: ${r.problem}.`);
+  if (r.unsure) throw new Unsure(`WhatsApp hasn't confirmed it in ${chat.name}. Look at the chat before trying again.`);
+  return `Deleted for everyone in ${chat.name}: ${m.said}`;
+}
+
+async function forward(page, chat, which, to, unsure) {
+  const m = await quoted(page, chat, which, 'Nothing was forwarded from', false);
+  await loadDays(page, to);
+  let r;
+  try { r = await page.js(actions.forward, { id: chat.id, key: m.id, to: to.id }); } catch (e) { unsure(to); throw new Unsure(`Something broke while forwarding to ${to.name} (${e.message}). Look at the chat before trying again.`); }
+  if (r.problem) throw new Trouble(`Not forwarded to ${to.name}: ${r.problem}.`);
+  if (r.unsure) { unsure(to); throw new Unsure(`WhatsApp hasn't confirmed the message to ${to.name}. It may still arrive. Look at the chat before trying again.`); }
+  return `Forwarded to ${to.name}${to.phone ? ` (+${to.phone})` : ''}: the message from ${m.who} in ${chat.name}, ${m.said}`;
+}
+
 async function about(page, text) {
   const now = await page.js(async t => {
     await require('WAWebTextStatusAction').setMyTextStatus({ text: t, emoji: null, duration: -1 });
@@ -384,4 +431,4 @@ async function about(page, text) {
   return 'Your About line is changed.';
 }
 
-module.exports = { HOME, WINDOWS, HERE, claim, Page, Unsure, sleep, whatsapp, find, tag, tagged, deliver, edit, about };
+module.exports = { HOME, WINDOWS, HERE, claim, Page, Unsure, sleep, whatsapp, find, tag, tagged, quoted, deliver, edit, react, unsend, forward, about };

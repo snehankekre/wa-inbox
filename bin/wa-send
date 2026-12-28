@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Send, edit, tag and schedule WhatsApp messages from your account, one chat at a time.
+"""Send, edit, tag, forward, unsend and schedule WhatsApp messages from your account, one chat at a time.
 
 A text goes through the WhatsApp Mac app, with a shortcut that uses Siri's "send message" action. That action can't do
-files, tags, replies to one message, edits or the About line, so those use WhatsApp Web in a Chrome window with a separate profile,
-linked to your phone. Chrome opens for each command and closes after it, so its debugging port, which gives full control of
+files, tags, replies to one message, edits, reactions, forwarding, unsending or the About line, so those use WhatsApp Web
+in a Chrome window with a separate profile, linked to your phone. Chrome opens for each command and closes after it, so its debugging port, which gives full control of
 your WhatsApp to any program on this Mac, is only open while a command runs.
 """
 import argparse, base64, contextlib, datetime, fcntl, importlib.machinery, importlib.util, json, os, plistlib, re, shutil, socket, struct, subprocess, sys, time, urllib.request, uuid
@@ -345,21 +345,46 @@ def load_days(page, chat, days=1):
       } }""", dict(id=chat["id"], days=days))
 
 
-def quoted(page, chat, words):
-    """The message to reply to, named by some of its words."""
-    load_days(page, chat, 7)
+def quoted(page, chat, words, not_done="Not sent to", reply=True):
+    """The one message meant: named by some of its words, or by its number, as in "photo 123"."""
+    stanza = words["stanza"] if isinstance(words, dict) else None  # found when it was scheduled
+    number = None if stanza else re.fullmatch(r"\[?(?:photo|video|voice note|document) (\d+)\]?", words.strip(), re.I)
+    if number:
+        row = reader().connect().execute("select ZSTANZAID from ZWAMESSAGE where Z_PK = ?", (int(number[1]),)).fetchone()
+        if not row:
+            raise Trouble(f"There is no {words}. Read the chat again.")
+        stanza = row[0]
+    days = 60 if stanza else 7
+    load_days(page, chat, days)
     q = page.js(r"""a => {
     const C = require('WAWebCollections'), plain = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(), want = plain(a.words);
     const words = m => (m.type === 'chat' ? m.body : m.caption || m.filename) || '';
-    const hits = C.Chat.get(a.id).msgs.getModelsArray().filter(m => plain(words(m)).includes(want)), same = hits.filter(m => plain(words(m)) === want);
-    if (!hits.length) return { problem: 'no message there from the last 7 days contains those words' };
+    const hits = C.Chat.get(a.id).msgs.getModelsArray().filter(m => a.stanza ? m.id.id === a.stanza : plain(words(m)).includes(want)), same = hits.filter(m => plain(words(m)) === want);
+    if (!hits.length) return { problem: a.stanza ? `that one isn't among the last ${a.days} days there` : `no message there from the last ${a.days} days contains those words` };
     if (hits.length > 1 && !same.length) return { problem: `${hits.length} messages there contain those words, so use more of the one you mean` };
     const m = same.pop() || hits[0], k = C.Contact.get(m.author || m.from);
-    if (!require('WAWebMsgReply').canReplyMsg(m)) return { problem: "WhatsApp doesn't allow replies to that message" };
-    return { id: m.id.id, who: m.id.fromMe ? 'you' : k?.name || k?.pushname || 'someone', said: words(m).slice(0, 80) }; }""", dict(id=chat["id"], words=words))
+    if (a.reply && !require('WAWebMsgReply').canReplyMsg(m)) return { problem: "WhatsApp doesn't allow replies to that message" };
+    return { id: m.id.id, who: m.id.fromMe ? 'you' : k?.name || k?.pushname || 'someone', said: words(m).slice(0, 80) || `[${m.type}]` }; }""", dict(id=chat["id"], words="" if stanza else words, stanza=stanza, days=days, reply=reply))
     if q.get("problem"):
-        raise Trouble(f"Not sent to {chat['name']}: {q['problem']}.")
+        raise Trouble(f"{not_done} {chat['name']}: {q['problem']}.")
     return q
+
+
+# --- Reactions, forwarding and taking back
+
+def action(name):
+    """A function that runs in the page, from the file the Claude app's version uses too. These never run from a schedule, so the file is always there."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "desktop", "actions.js"), encoding="utf-8") as f:
+        return re.search(rf"^exports\.{name} = (.*?^\}});", f.read(), re.S | re.M)[1]
+
+
+def act(page, name, chat, message, not_done, **more):
+    """Do one of those to one message, named by some of its words, or by its number as in "photo 123"."""
+    m = quoted(page, chat, message, not_done, reply=False)
+    r = page.js(action(name), dict(id=chat["id"], key=m["id"], **more))
+    if r.get("problem"):
+        raise Trouble(f"{not_done} {chat['name']}: {r['problem']}.")
+    return m, bool(r.get("unsure"))
 
 
 def deliver(page, job):
@@ -587,6 +612,18 @@ def main(argv=None):
     s.add_argument("chat")
     s.add_argument("--old", required=True, help="how the message starts now")
     s.add_argument("--text", required=True, help="the whole new message")
+    s = sub.add_parser("react", help="put an emoji on one message")
+    s.add_argument("chat")
+    s.add_argument("--message", required=True, help="enough of its words from the last 7 days, or its number, as in 'photo 123'")
+    s.add_argument("--emoji", default="", help="one emoji. Leave it out to take your reaction back")
+    s = sub.add_parser("forward", help="forward one message to one other chat")
+    s.add_argument("chat", help="the chat it is in")
+    s.add_argument("--message", required=True, help="as for react")
+    s.add_argument("--to", required=True, help="the chat to send it to")
+    s.add_argument("--checked", action="store_true", help="you looked at the chat after a send that wasn't confirmed")
+    s = sub.add_parser("unsend", help="delete a message you sent, for everyone")
+    s.add_argument("chat")
+    s.add_argument("--message", required=True, help="as for react")
     s = sub.add_parser("about", help="change the About line on your profile")
     s.add_argument("--text", required=True)
     s.add_argument("--at", type=due)
@@ -609,6 +646,8 @@ def main(argv=None):
         return None if found else print("Nothing is scheduled.")
     if a.cmd == "about" and not 0 < len(a.text) <= 139:
         raise Trouble("The About line can have 1 to 139 characters.")
+    if a.cmd == "react" and (re.search(r"[A-Za-z0-9\s]", a.emoji) or len(a.emoji) > 12):
+        raise Trouble("Give one emoji.")
     if a.cmd == "message":
         a.text = a.text.strip()
         if a.file:
@@ -650,11 +689,34 @@ def main(argv=None):
         chat = find(page, a.chat)
         if a.cmd == "edit":
             return edit(page, chat, a.old, a.text)
+        if a.cmd == "react":
+            m, _ = act(page, "react", chat, a.message, "No reaction in", emoji=a.emoji)
+            return print(f"{f'Reacted with {a.emoji} to' if a.emoji else 'Took back the reaction to'} the message from {m['who']} in {chat['name']}: {m['said']}")
+        if a.cmd == "unsend":
+            m, unclear = act(page, "unsend", chat, a.message, "Nothing was taken back in")
+            if unclear:
+                raise Unsure(f"WhatsApp hasn't confirmed it in {chat['name']}. Look at the chat before trying again.")
+            return print(f"Deleted for everyone in {chat['name']}: {m['said']}")
+        if a.cmd == "forward":
+            to = find(page, a.to)
+            ready(to, a.checked)
+            load_days(page, to)
+            try:
+                m, unclear = act(page, "forward", chat, a.message, "Nothing was forwarded from", to=to["id"])
+            except (RuntimeError, OSError) as e:
+                unsure(to["id"], to["name"])
+                raise Unsure(f"Something broke while forwarding to {to['name']} ({e}). Look at the chat before trying again.")
+            if unclear:
+                unsure(to["id"], to["name"])
+                raise Unsure(f"WhatsApp hasn't confirmed the message to {to['name']}. It may still arrive. Look at the chat before trying again.")
+            return print(f"Forwarded to {to['name']}: the message from {m['who']} in {chat['name']}, {m['said']}")
         ready(chat, a.checked)
         job = dict(what="message", chat=chat, text=a.text, file=a.file, reply=a.reply_to)
         if a.at:
             if not a.file:
-                tagged(page, chat, a.text)  # a wrong tag should fail now, while someone can fix it
+                tagged(page, chat, a.text)  # a wrong tag or reply should fail now, while someone can fix it
+            if a.reply_to:
+                job["reply"] = dict(stanza=quoted(page, chat, a.reply_to)["id"])
             return schedule(job, a.at)
         quote = deliver(page, job)
         print(f"Sent to {chat['name']}" + (f" (+{chat['phone']})" if chat["phone"] else "") + (f", as a reply to {quote['who']}: {quote['said']}" if quote else "") + ".")

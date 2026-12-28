@@ -1,2 +1,4 @@
 dist/
 .whisper/
+.pdfjs
+__pycache__/

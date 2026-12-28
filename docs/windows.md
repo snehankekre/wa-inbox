@@ -57,6 +57,9 @@ arrive.
 | One chat | What did Ann and I agree last week? |
 | Something someone sent | Search WhatsApp for the word invoice |
 | A photo or screenshot | What does the payment slip Ann sent say? |
+| A document: PDF, Word or Excel | What does the contract Ann sent say about the deposit? |
+| A signature or a stamp | Is the contract Ann sent signed? Show me the last page |
+| A video | What is in the video Bob sent this morning? |
 | A voice note, in any language | What does Ann's last voice note say, in English? |
 | **Answer** | |
 | A draft in your style | Draft a reply to Ann that sounds like me |
@@ -65,6 +68,9 @@ arrive.
 | Tag someone in a group | Tell the Sales group the file is ready, and tag Bob |
 | Reply to one message | Reply to Ann's message about the invoice and say it's paid |
 | Send a file or photo | Send the file plan.pdf in my Downloads folder to Ann |
+| React to a message | Put a thumbs up on Ann's last message |
+| Forward something | Forward the contract Ann sent to Bob |
+| Take back a message | Delete my last message to Ann for everyone |
 | Fix a message you just sent | Change my last message to Ann to say 3 pm |
 | **Settings** | |
 | See or cancel what is scheduled | What is scheduled? Cancel the one to Ann |
@@ -74,12 +80,13 @@ arrive.
 
 Good to know:
 
-- It only sends a message when you tell it to. It can see reactions but can't add one.
+- It only sends a message when you tell it to.
 - **Voice notes:** the first time, Claude asks to download something. Say yes, wait a minute, and ask again.
 - **Sending later:** the PC has to be on and awake, and Claude has to be running. Closing the window is fine, quitting
-  Claude isn't. Only texts can wait, so send files and replies to one message right away.
-- A message more than an hour late isn't sent. Ask "what is scheduled?" to see it.
-- Changing a message works for about 15 minutes after you sent it, which is WhatsApp's limit.
+  Claude isn't. Windows tells you when it is sent.
+- A message more than an hour late isn't sent. Windows tells you, and "what is scheduled?" shows it.
+- Changing a message works for about 15 minutes after you sent it, and deleting it for about two and a half days. Those
+  are WhatsApp's limits. The chat shows that a message was deleted.
 - The large voice model makes fewer mistakes but is slow on most PCs. "Use the small voice model" switches back.
 
 ## If something goes wrong

@@ -1,6 +1,6 @@
 // The Claude app's version of bin/wa-send: a text goes through the WhatsApp Mac app, with a shortcut that uses Siri's
-// "send message" action. Files, tags, replies, edits and the About
-// line go through WhatsApp Web, in web.js.
+// "send message" action. Files, tags, replies, edits, reactions, forwarding, unsending and the About line go through
+// WhatsApp Web, in web.js.
 const { spawn, spawnSync } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
@@ -9,7 +9,7 @@ const path = require('node:path');
 const read = require('./read.js');
 const web = require('./web.js');
 
-const { Trouble } = read, { HOME, WINDOWS, Unsure, sleep } = web;
+const { Trouble } = read, { HOME, HERE, WINDOWS, Unsure, sleep } = web;
 const JOBS = path.join(HOME, 'scheduled'), UNSURE = path.join(HOME, 'unsure.json'), AGENTS = path.join(os.homedir(), 'Library/LaunchAgents');
 const SHORTCUT = 'wa-inbox message';
 const address = chat => (chat.group ? chat.id : `+${chat.phone}`); // what the shortcut takes
@@ -96,10 +96,7 @@ async function message({ chat: want, text = '', file, at, checked, reply_to: rep
   } else if (!text) throw new Trouble('There is nothing to send.');
   if (file && reply) throw new Trouble('A file can\'t be sent as a reply. Send the text as the reply, and the file after it.');
   const time = at && due(at);
-  if (WINDOWS && time) {
-    if (file || reply) throw new Trouble('Only texts can be scheduled. Files and replies can be sent now.');
-    return web.whatsapp(async page => { const chat = await web.find(page, want, pick); ready(chat, checked); await web.tagged(page, chat, text); return schedule(chat, text, time); });
-  }
+  if (reply) reply = await read.which(reply);
   if (!WINDOWS && !file && !reply) {
     const chat = pick([...new read.WhatsApp().chats.values()].map(c => ({ id: c.jid, pk: c.id, name: c.name, phone: c.phone, group: c.group })), want);
     if (chat.group ? !hasTag(text) : chat.phone) {
@@ -110,10 +107,13 @@ async function message({ chat: want, text = '', file, at, checked, reply_to: rep
       return `Sent to ${chat.name}${chat.phone ? ` (+${chat.phone})` : ''}.`;
     }
   }
-  if (time) throw new Trouble('In the Claude app, only plain texts can be scheduled. Files, replies and tagged messages can be sent now, or scheduled from Claude Code.');
   return web.whatsapp(async page => {
     const chat = await web.find(page, want, pick);
     ready(chat, checked);
+    if (time) { // a wrong tag or reply should fail now, while someone can fix it
+      if (!file) await web.tagged(page, chat, text);
+      return schedule(chat, text, time, { file, reply: reply && { stanza: (await web.quoted(page, chat, reply)).id } });
+    }
     const quote = await web.deliver(page, { chat, text, file, reply }, unsure);
     return `Sent to ${chat.name}${chat.phone ? ` (+${chat.phone})` : ''}${quote ? `, as a reply to ${quote.who}: ${quote.said}` : ''}.`;
   });
@@ -157,13 +157,20 @@ fi
 finish
 `;
 
-function schedule(chat, text, time) {
+// Without more, launchd sends it on a Mac. Everything else needs this extension, so the Claude app has to be open then.
+function schedule(chat, text, time, more) {
   const id = randomBytes(3).toString('hex'), folder = path.join(JOBS, id), two = n => String(n).padStart(2, '0');
   const at = `${time.getFullYear()}-${two(time.getMonth() + 1)}-${two(time.getDate())} ${two(time.getHours())}:${two(time.getMinutes())}`;
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   const write = (name, data) => fs.writeFileSync(path.join(folder, name), data, { mode: 0o600 });
-  write('job.json', JSON.stringify({ what: 'message', app: true, chat, text, id, at, state: 'waiting' })); // the same shape bin/wa-send uses
-  if (WINDOWS) return `Scheduled for ${at} [${id}]. The PC has to be awake then, with the Claude app open.`;
+  if (more?.file) { // a copy, so moving the file changes nothing
+    fs.mkdirSync(path.join(folder, 'file'));
+    const from = more.file;
+    more.file = path.join(folder, 'file', path.basename(from));
+    fs.copyFileSync(from, more.file);
+  }
+  write('job.json', JSON.stringify({ what: 'message', app: !more, ours: !!more, ...more, chat, text, id, at, state: 'waiting' })); // the same shape bin/wa-send uses
+  if (more) return `Scheduled for ${at} [${id}]. The ${HERE} has to be awake then${more.file && !WINDOWS ? ' and unlocked' : ''}, with the Claude app open.`;
   write('input.json', JSON.stringify({ to: address(chat), text }));
   write('run.sh', RUN);
   write('agent.json', JSON.stringify({ Label: label(id), RunAtLoad: true, ProgramArguments: ['/bin/sh', path.join(folder, 'run.sh'), id, String(time / 1000)],
@@ -176,20 +183,45 @@ function schedule(chat, text, time) {
   return `Scheduled for ${at} [${id}]. The Mac has to be on and awake.`;
 }
 
-// Windows has nothing of ours to run once the Claude app is closed, so the extension sends these while it is open.
+// A notification from the computer. The text goes in as a value, so nothing in it can run.
+const TOAST = `$k = 'HKCU:\\Software\\Classes\\AppUserModelId\\wa-inbox'; if (-not (Test-Path $k)) { $null = New-Item $k -Force; $null = New-ItemProperty $k DisplayName -Value 'WhatsApp Inbox' }
+$null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
+$x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText01)
+$null = $x.GetElementsByTagName('text').Item(0).AppendChild($x.CreateTextNode($env:WA_INBOX_SAY))
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('wa-inbox').Show([Windows.UI.Notifications.ToastNotification]::new($x)); Start-Sleep 1`;
+function notify(text) {
+  if (WINDOWS) spawn('powershell.exe', ['-NoProfile', '-Command', TOAST], { stdio: 'ignore', windowsHide: true, env: { ...process.env, WA_INBOX_SAY: text } }).on('error', () => {});
+  else command('/usr/bin/osascript', ['-e', 'on run a', '-e', 'display notification (item 1 of a) with title "WhatsApp"', '-e', 'end run', text]);
+}
+
+// Windows has nothing of ours to run once the Claude app is closed, and on a Mac only a plain text can go without it, so
+// the extension sends the rest while it is open. Jobs from Claude Code on a Mac belong to launchd.
 async function sendDue() {
-  for (const j of jobs().filter(j => j.state === 'waiting')) {
+  for (const j of jobs().filter(j => j.state === 'waiting' && (WINDOWS || j.ours))) {
     const late = Date.now() - new Date(j.at.replace(' ', 'T')), folder = path.join(JOBS, j.id);
-    if (late < 0) continue;
+    if (late < 0 || Date.now() < (j.after || 0)) continue;
     try { fs.mkdirSync(path.join(folder, 'started')); } catch { continue; } // another copy of the extension has it
-    const state = text => fs.writeFileSync(path.join(folder, 'job.json'), JSON.stringify({ ...j, state: text }));
-    if (late > 3600000) { state('not sent: The PC was off, asleep, or the Claude app was closed at that time.'); continue; }
+    const state = text => fs.writeFileSync(path.join(folder, 'job.json'), JSON.stringify({ ...j, state: text })), failed = text => { state(text); notify(`Scheduled message for ${j.chat.name}: ${text}`); };
+    if (late > 3600000) { failed(`not sent. The ${HERE} was off, asleep, or the Claude app was closed at that time.`); continue; }
     state('started, and not confirmed yet. If that time is long past, look at the chat');
-    try { await message({ chat: j.chat.phone ? `+${j.chat.phone}` : j.chat.name, text: j.text }); fs.rmSync(folder, { recursive: true, force: true }); } catch (e) { state(e.message); }
+    try {
+      await web.whatsapp(async page => {
+        const chat = await web.find(page, j.chat, chats => chats.find(c => c.id === j.chat.id)); // by its id, in case the name has changed
+        if (!chat) throw new Trouble('not sent. That chat is gone.');
+        ready(chat);
+        await web.deliver(page, { chat, text: j.text, file: j.file, reply: j.reply }, unsure);
+      });
+      fs.rmSync(folder, { recursive: true, force: true });
+      notify(`Scheduled message for ${j.chat.name} is sent.`);
+    } catch (e) {
+      if (!(e instanceof Trouble) || (j.tries || 0) > 1) { failed(e.message); continue; }
+      fs.writeFileSync(path.join(folder, 'job.json'), JSON.stringify({ ...j, tries: (j.tries || 0) + 1, after: Date.now() + 60000 })); // nothing was sent, so try again in a minute
+      fs.rmdirSync(path.join(folder, 'started'));
+    }
   }
 }
 
-const keepTime = () => { if (WINDOWS) setInterval(() => sendDue().catch(() => {}), 15000).unref(); };
+const keepTime = () => setInterval(() => sendDue().catch(() => {}), 15000).unref();
 
 function jobs() {
   const ids = fs.existsSync(JOBS) ? fs.readdirSync(JOBS) : [];
@@ -211,6 +243,22 @@ function cancel(id) {
 
 const edit = ({ chat, starts_with, new_text }) => web.whatsapp(async page => web.edit(page, await web.find(page, chat, pick), starts_with, new_text));
 
+async function react({ chat, message, emoji = '' }) {
+  if (emoji && ([...new Intl.Segmenter().segment(emoji)].length !== 1 || !/\p{Emoji}/u.test(emoji) || /^[\d#*]$/.test(emoji))) throw new Trouble('Give one emoji.');
+  const which = await read.which(message);
+  return web.whatsapp(async page => web.react(page, await web.find(page, chat, pick), which, emoji));
+}
+
+async function unsend({ chat, message }) {
+  const which = await read.which(message);
+  return web.whatsapp(async page => web.unsend(page, await web.find(page, chat, pick), which));
+}
+
+async function forward({ chat, message, to: want, checked }) {
+  const which = await read.which(message);
+  return web.whatsapp(async page => { const to = await web.find(page, want, pick); ready(to, checked); return web.forward(page, await web.find(page, chat, pick), which, to, unsure); });
+}
+
 function about({ text }) {
   if ([...text].length > 139) throw new Trouble('The About line can have 1 to 139 characters.');
   return web.whatsapp(page => web.about(page, text));
@@ -224,4 +272,4 @@ async function linkChrome() {
   return 'A browser window is opening with a code. On the phone: WhatsApp > Settings > Linked devices > Link a device, then scan it within 5 minutes. ' + (WINDOWS ? 'Once it is linked, the window moves out of sight and older messages keep arriving for several minutes. Leave the Claude app open, then ask again.' : 'The window closes by itself once it is linked. Then try the send again.');
 }
 
-module.exports = { Unsure, keepTime, sendDue, message, edit, about, scheduled, cancel, setUpTexts, linkChrome, pick, due };
+module.exports = { Unsure, keepTime, sendDue, notify, schedule, message, edit, react, unsend, forward, about, scheduled, cancel, setUpTexts, linkChrome, pick, due };

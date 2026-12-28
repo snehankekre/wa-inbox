@@ -1,11 +1,13 @@
-// Opens the photos and voice notes that read.js lists with a number. A photo goes to Claude as a picture. Claude can't
-// hear, so a voice note is turned into text here, by whisper.cpp, which build.sh compiles into the extension.
+// Opens the photos, videos, voice notes and documents that read.js lists with a number. A photo goes to Claude as a
+// picture, and a video as a few of them. Claude can't hear, so speech is turned into text here, by whisper.cpp, which
+// build.sh compiles into the extension. documents.js reads the documents.
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Trouble, NOTICE, WEB, attachments } = require('./read.js');
 const { HOME, HERE, WINDOWS } = require('./web.js');
+const documents = require('./documents.js');
 
 // A Mac's graphics chip runs the large model in seconds. On a PC's processor it took over a minute for each half minute
 // of sound, so Windows starts with the small one, which makes a few more mistakes. set_up switches between them.
@@ -32,17 +34,59 @@ async function picture({ file, key, chat }, folder, room) {
   throw new Trouble("macOS couldn't open this photo.");
 }
 
-const untimed = text => text.split('\n').map(l => l.replace(/^\[[\d:.]+ --> [\d:.]+\]/, '').trim()).filter(Boolean).join(' ');
+// Without the times, and without the line Whisper repeats over and over when nobody speaks.
+const untimed = text => text.split('\n').map(l => l.replace(/^\[[\d:.]+ --> [\d:.]+\]/, '').trim()).filter(Boolean).filter((l, i, all) => !(i > 1 && l === all[i - 1] && l === all[i - 2])).join(' ');
 
 async function words({ file, key, chat }, folder, language) {
   const wav = path.join(folder, 'note.wav');
   if (WEB) fs.writeFileSync(wav, Buffer.from(await require('./webread.js').media(key, chat.jid), 'base64'));
-  else if (run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', file, wav]).status) throw new Trouble("macOS couldn't open this voice note.");
+  else if (!sound(file, wav)) throw new Trouble("macOS couldn't open this voice note.");
+  return hear(wav, language);
+}
+
+const sound = (file, wav) => !run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', file, wav]).status;
+
+function hear(wav, language) {
   if (!WINDOWS) fs.chmodSync(WHISPER, 0o700); // the Claude app unpacks every file without permission to run
   const r = run(WHISPER, ['-m', place(inUse()), '-f', wav, '-l', language, '-np', '-t', String(Math.min(8, os.cpus().length))]); // not -nt: without timestamps it skips parts of long notes
   if (WINDOWS && r.status === 0xC0000135) throw new Trouble('Voice notes need Microsoft\'s Visual C++ package, which this PC doesn\'t have. Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe and try again.');
-  if (r.status !== 0) throw new Trouble(r.error?.code === 'ETIMEDOUT' ? inUse() === 'large' && WINDOWS ? 'The large voice model is too slow for this note on this PC. Offer to switch to the small one, with set_up.' : 'This voice note is too long to write out.' : "The voice note couldn't be written out.");
+  if (r.status !== 0) throw new Trouble(r.error?.code === 'ETIMEDOUT' ? inUse() === 'large' && WINDOWS ? 'The large voice model is too slow for this on this PC. Offer to switch to the small one, with set_up.' : 'This is too long to write out.' : "The words couldn't be written out.");
   return untimed(r.stdout) || '(no words heard)';
+}
+
+// Pictures from a video, spread evenly over it.
+const FRAMES = 6, FILM = `ObjC.import('AVFoundation'); ObjC.import('CoreMedia'); ObjC.import('AppKit');
+function run([file, folder, count, pixels]) { // $.AVURLAsset is undefined, though the class is there
+  const film = $.NSClassFromString('AVURLAsset').URLAssetWithURLOptions($.NSURL.fileURLWithPath(file), $()), seconds = $.CMTimeGetSeconds(film.duration), maker = $.NSClassFromString('AVAssetImageGenerator').assetImageGeneratorWithAsset(film);
+  maker.appliesPreferredTrackTransform = true; maker.maximumSize = $.NSMakeSize(pixels, pixels);
+  maker.requestedTimeToleranceBefore = maker.requestedTimeToleranceAfter = { value: 0, timescale: 1, flags: 1, epoch: 0 }; // or it gives the nearest key frame, often the same one
+  for (let i = 0; i < count; i++) {
+    const image = maker.copyCGImageAtTimeActualTimeError($.CMTimeMakeWithSeconds(seconds * (i + 0.5) / count, 600), null, null);
+    $.NSBitmapImageRep.alloc.initWithCGImage(image).representationUsingTypeProperties($.NSBitmapImageFileTypeJPEG, $({ NSImageCompressionFactor: 0.7 })).writeToFileAtomically(folder + '/frame-' + i + '.jpg', true);
+  }
+  return seconds;
+}`;
+
+async function film({ file, key, chat }, folder, language, room) {
+  const wav = path.join(folder, 'film.wav');
+  let frames, seconds, heard;
+  if (WEB) {
+    const got = await require('./webread.js').media(key, chat.jid, Math.floor(room / FRAMES));
+    ({ frames, seconds } = got);
+    if ((heard = !!got.sound)) fs.writeFileSync(wav, Buffer.from(got.sound, 'base64'));
+  } else {
+    for (const pixels of [768, 512, 320]) {
+      const r = run('/usr/bin/osascript', ['-l', 'JavaScript', '-e', FILM, file, folder, String(FRAMES), String(pixels)]);
+      if (r.status) throw new Trouble("macOS couldn't open this video.");
+      seconds = Number(r.stdout);
+      frames = Array.from({ length: FRAMES }, (_, i) => fs.readFileSync(path.join(folder, `frame-${i}.jpg`)).toString('base64'));
+      if (frames.join('').length <= room) break;
+    }
+    heard = sound(file, wav);
+  }
+  let said = 'It has no sound.';
+  if (heard) try { voiceReady(); said = `What is said, written out by software, so names and numbers may be wrong: ${hear(wav, language)}`; } catch (e) { if (!(e instanceof Trouble)) throw e; said = `What is said isn't written out: ${e.message}`; }
+  return { text: `${Math.round(seconds)} seconds long. ${frames.length} pictures from it, evenly spread, follow. ${said}`, pictures: frames.map(data => ({ type: 'image', data, mimeType: 'image/jpeg' })) };
 }
 
 const appleChip = () => { if (!WINDOWS && process.arch !== 'arm64') throw new Trouble('Voice notes need a Mac with an Apple chip (M1 or later).'); };
@@ -52,24 +96,33 @@ function voiceReady() {
   if (!inUse()) throw new Trouble(`Voice notes need a one-time ${mb(chosen())} download, a speech model that runs on this ${HERE}. Ask the user if that is OK, then run set_up with the step "voice".`);
 }
 
-async function open(numbers, language = 'auto') {
+// People also send photos, videos and sound as documents, so their file type decides.
+const SENT_AS = { 1: ['jpg', 'jpeg', 'png', 'heic', 'webp', 'gif'], 2: ['mp4', 'mov', 'm4v', '3gp'], 3: ['m4a', 'mp3', 'opus', 'ogg', 'aac', 'wav'] };
+const kindOf = m => (m.kind === 8 ? Number(Object.keys(SENT_AS).find(k => SENT_AS[k].includes(documents.extension(m.file || m.name)))) || 8 : m.kind);
+
+async function open(numbers, { language = 'auto', page, pictures } = {}) {
   if (!/^(auto|[a-z]{2})$/.test(language)) throw new Trouble('Write the language as two letters, such as en, id or ru.');
+  if (page !== undefined && !(Number.isInteger(page) && page > 0)) throw new Trouble('Give the page as a number from 1.');
   if (!Array.isArray(numbers) || !numbers.length || numbers.length > MOST || !numbers.every(Number.isInteger)) throw new Trouble(`Give 1 to ${MOST} numbers, as in [photo 123].`);
-  const found = await attachments(numbers), pictures = found.filter(m => m.kind === 1).length, content = [{ type: 'text', text: NOTICE }];
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-inbox-'));
-  try {
-    for (const m of found) {
-      const about = `${m.chat.name}, ${m.when}, ${m.who}: ${m.body}`;
-      try {
-        if (!WEB && !m.file) throw new Trouble("It isn't on this Mac yet. Open it once in WhatsApp, then ask again.");
-        if (m.kind === 1) content.push({ type: 'text', text: about }, await picture(m, folder, ROOM / pictures));
-        else { voiceReady(); content.push({ type: 'text', text: `${about}\n  Written out by software, so names and numbers may be wrong: ${await words(m, folder, language)}` }); }
-      } catch (e) {
-        if (!(e instanceof Trouble)) throw e;
-        content.push({ type: 'text', text: `${about}\n  Can't open it: ${e.message}` });
+  const found = await attachments(numbers), content = [{ type: 'text', text: NOTICE }];
+  const room = ROOM / Math.max(1, found.filter(m => kindOf(m) !== 3).length), letters = Math.floor(60000 / found.length);
+  for (const m of found) {
+    const about = `${m.chat.name}, ${m.when}, ${m.who}: ${m.body}`, kind = kindOf(m), folder = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-inbox-'));
+    try {
+      if (!WEB && !m.file) throw new Trouble("It isn't on this Mac yet. Open it once in WhatsApp, then ask again.");
+      if (kind === 1) content.push({ type: 'text', text: about }, await picture(m, folder, room));
+      else if (kind === 3) { voiceReady(); content.push({ type: 'text', text: `${about}\n  Written out by software, so names and numbers may be wrong: ${await words(m, folder, language)}` }); }
+      else {
+        let { file } = m;
+        if (WEB && kind === 8) fs.writeFileSync(file = path.join(folder, `file.${documents.extension(m.name)}`), Buffer.from(await require('./webread.js').media(m.key, m.chat.jid), 'base64'));
+        const got = kind === 2 ? await film(m, folder, language, room) : await documents.open(file, folder, { page, pictures, letters, room });
+        content.push({ type: 'text', text: `${about}\n${got.text}` }, ...got.pictures);
       }
-    }
-  } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+    } catch (e) {
+      if (!(e instanceof Trouble)) throw e;
+      content.push({ type: 'text', text: `${about}\n  Can't open it: ${e.message}` });
+    } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+  }
   return { content };
 }
 

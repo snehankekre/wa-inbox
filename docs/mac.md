@@ -34,6 +34,9 @@ Mac asks for permission, choose **Always Allow**.
 | One chat | What did Ann and I agree last week? |
 | Something someone sent | Search WhatsApp for the word invoice |
 | A photo or screenshot | What does the payment slip Ann sent say? |
+| A document: PDF, Word or Excel | What does the contract Ann sent say about the deposit? |
+| A signature or a stamp | Is the contract Ann sent signed? Show me the last page |
+| A video | What is in the video Bob sent this morning? |
 | A voice note, in any language | What does Ann's last voice note say, in English? |
 | **Answer** | |
 | A draft in your style | Draft a reply to Ann that sounds like me |
@@ -42,6 +45,9 @@ Mac asks for permission, choose **Always Allow**.
 | Tag someone in a group | Tell the Sales group the file is ready, and tag Bob |
 | Reply to one message | Reply to Ann's message about the invoice and say it's paid |
 | Send a file or photo | Send the file plan.pdf in my Downloads folder to Ann |
+| React to a message | Put a thumbs up on Ann's last message |
+| Forward something | Forward the contract Ann sent to Bob |
+| Take back a message | Delete my last message to Ann for everyone |
 | Fix a message you just sent | Change my last message to Ann to say 3 pm |
 | **Settings** | |
 | See or cancel what is scheduled | What is scheduled? Cancel the one to Ann |
@@ -51,14 +57,15 @@ Mac asks for permission, choose **Always Allow**.
 
 Good to know:
 
-- It only sends a message when you tell it to. It can see reactions but can't add one.
+- It only sends a message when you tell it to.
 - **Voice notes:** the first time, Claude asks to download something. Say yes, wait a few minutes, and ask again.
-- **Sending later:** the Mac has to be on and awake. Claude can be closed. Only plain texts can wait, so send files,
-  tags and replies to one message right away.
+- **Sending later:** the Mac has to be on and awake. For a plain text, Claude can be closed. For a file, a tag or a reply
+  to one message, leave Claude open, and for a file leave the Mac unlocked too.
 - A message more than an hour late isn't sent. Your Mac tells you.
-- Changing a message works for about 15 minutes after you sent it, which is WhatsApp's limit.
-- Tags, replies to one message, files, changing a message and the About line need Google Chrome. The first time, Claude
-  asks you to scan a code with your phone.
+- Changing a message works for about 15 minutes after you sent it, and deleting it for about two and a half days. Those
+  are WhatsApp's limits. The chat shows that a message was deleted.
+- Tags, replies to one message, files, reactions, forwarding, changing or deleting a message and the About line need
+  Google Chrome. The first time, Claude asks you to scan a code with your phone.
 
 ## If something goes wrong
 
