@@ -18,12 +18,14 @@ const text = description => ({ type: 'string', description });
 const chat = text('Name, phone number or chat number');
 const target = text("The chat's full name as WhatsApp shows it, or the phone number");
 const since = text('How far back, as a number and h, d or w: 6h, 2d, 4w');
-const at = text("Send later instead of now: 'YYYY-MM-DD HH:MM' in this Mac's time zone. Only for a text to one person. The Mac has to be on and awake then");
+const at = text("Send later instead of now: 'YYYY-MM-DD HH:MM' in this Mac's time zone. Only for a plain text, with no tag, reply or file. The Mac has to be on and awake then");
 
 // name: [title, reads only?, description, inputs, required inputs, what it does]
 const TOOLS = {
   who_is_waiting: ['Who is waiting on me', true, "Chats where someone wrote after the user's last message, longest wait first. In groups, only messages that tag the user or reply to them. Looks back 7 days unless since says otherwise, so tell the user that. Leave out ones that need no answer, such as \"thanks\" or \"ok\", and say how many you left out.",
     { since }, [], a => read.waiting(a.since)],
+  catch_up: ['Catch me up', true, 'Everything new in all of the user\'s groups at once, or in all chats. Use it for "what did I miss" when they don\'t name one chat. Looks back 1 day unless since says otherwise. Answer by group: what was asked of the user first, then decisions and dates, then the rest in a line. Skip groups where nothing matters, and say which.',
+    { since, all_chats: { type: 'boolean', description: 'Chats with one person as well as groups' } }, [], a => read.catchup(a.since, a.all_chats)],
   list_chats: ['List chats', true, 'Recent chats with unread counts, or the chats whose name contains some text.',
     { name: text('Part of a chat name') }, [], a => read.chats(a.name)],
   read_chat: ['Read a chat', true, 'Read one chat or group. For "what did I miss", use since. Photos and voice notes show only as [photo] and [voice note].',
@@ -34,7 +36,7 @@ const TOOLS = {
   hide_chat: ['Hide a chat from Claude', false, 'Keep a chat out of every answer from now on. Only when the user asks.',
     { chat }, ['chat'], a => read.hide(a.chat)],
   send_message: ['Send a message', false, "Send a WhatsApp message or file to one chat, now or later, from the user's account. Only after the user has seen the exact text and said to send it. If it says a send isn't confirmed or may still arrive, don't retry: ask the user to look at the chat.",
-    { chat: target, text: text("The message, or the file's caption. In a group, @Name tags that person"), file: text('Full path of a photo or document to send'), at, checked: { type: 'boolean', description: "Only after a send wasn't confirmed, and the user has looked at the chat" } }, ['chat'],
+    { chat: target, text: text("The message, or the file's caption. In a group, @Name tags that person"), file: text('Full path of a photo or document to send'), reply_to: text('To answer one particular message, enough of its words to tell it from the others, without any @tags. From the last 7 days. Needs Chrome'), at, checked: { type: 'boolean', description: "Only after a send wasn't confirmed, and the user has looked at the chat" } }, ['chat'],
     send.message],
   edit_message: ['Edit a sent message', false, 'Change a message the user sent in the last 15 minutes. Needs Chrome.',
     { chat: target, starts_with: text('How the message starts now'), new_text: text('The whole new message') }, ['chat', 'starts_with', 'new_text'],
@@ -43,7 +45,7 @@ const TOOLS = {
   cancel_scheduled: ['Cancel a scheduled message', false, 'Drop a scheduled message.', { id: text('The id in [brackets] from the list') }, ['id'], a => send.cancel(a.id)],
   change_about: ['Change my About line', false, "Change the About line on the user's profile. This clears its emoji and expiry, so say so first. Needs Chrome.",
     { text: text('1 to 139 characters') }, ['text'], send.about],
-  set_up: ['Set up WhatsApp', false, 'Step "check" sees if reading works. Step "texts" prepares sending texts to one person through the WhatsApp Mac app. Step "chrome" links WhatsApp Web, which only files, groups, tags, edits and the About line need. Do a step when the user first needs it.',
+  set_up: ['Set up WhatsApp', false, 'Step "check" sees if reading works. Step "texts" prepares sending texts, to people and groups, through the WhatsApp Mac app. Step "chrome" links WhatsApp Web, which only files, tags, replies to one message, edits and the About line need. Do a step when the user first needs it.',
     { step: { type: 'string', enum: ['check', 'texts', 'chrome'] } }, ['step'], a => (a.step === 'chrome' ? send.linkChrome() : a.step === 'texts' ? send.setUpTexts() : read.check())],
 };
 

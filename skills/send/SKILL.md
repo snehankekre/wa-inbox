@@ -8,19 +8,20 @@ description: Send, edit or schedule a WhatsApp message from the user's account, 
 | Command | What it does |
 |---|---|
 | `wa-send message "<chat>" --text "<text>"` | Send to one chat. In a group, `@Name` tags that person |
+| `... --reply-to "<words>"` | Answer one message from the last 7 days. Give enough of its words to tell it from the others, without any @tags |
 | `... --file "<path>"` | Send a photo or document. `--text` is the caption, and tags don't work in it |
 | `... --at "2027-01-04 08:00"` | Send it later, in this Mac's time zone. Also works with `about` |
 | `wa-send edit "<chat>" --old "<how it starts now>" --text "<whole new text>"` | Change a message sent in the last 15 minutes |
 | `wa-send about --text "<text>"` | Change the About line, up to 139 characters. This clears its emoji and expiry, so say so first |
 | `wa-send scheduled`, `wa-send cancel <id>` | List or drop scheduled messages |
 | `wa-send connect` | Set up sending, once. It opens a shortcut for the user to add |
-| `wa-send connect --chrome` | Link WhatsApp Web with a code the user scans, for files, groups, edits and the About line. Run it with a timeout of at least 150 seconds |
+| `wa-send connect --chrome` | Link WhatsApp Web with a code the user scans, for files, tags, replies to one message, edits and the About line. Run it with a timeout of at least 150 seconds |
 
 `<chat>` is the full name as WhatsApp shows it, or the phone number. Get it from `wa-inbox chats`. It only sends to chats that already exist.
 
 ## Two routes
 
-A text to one person goes through the WhatsApp Mac app. Everything else needs WhatsApp Web in Chrome, which the user links separately. Don't ask them to link Chrome until they want something that needs it. The first send through the Mac app makes macOS ask for permission, so tell the user to choose Always Allow.
+A plain text goes through the WhatsApp Mac app, to a person or a group. Everything else needs WhatsApp Web in Chrome, which the user links separately. Don't ask them to link Chrome until they want something that needs it. The first send through the Mac app makes macOS ask for permission, so tell the user to choose Always Allow.
 
 ## Rules
 

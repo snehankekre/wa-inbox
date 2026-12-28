@@ -29,7 +29,7 @@ class Desktop(Inbox):
         hello, tools, nope = self.ask(("initialize", dict(protocolVersion="2025-06-18")), ("tools/list", {}), ("resources/list", {}))
         self.assertEqual((hello["result"]["serverInfo"]["name"], hello["result"]["protocolVersion"]), ("wa-inbox", "2025-06-18"))
         reads = {t["name"] for t in tools["result"]["tools"] if t["annotations"]["readOnlyHint"]}
-        self.assertEqual(reads, {"who_is_waiting", "list_chats", "read_chat", "search_messages", "list_scheduled"})
+        self.assertEqual(reads, {"who_is_waiting", "catch_up", "list_chats", "read_chat", "search_messages", "list_scheduled"})
         self.assertIn("error", nope)
 
     def test_reads(self):
@@ -80,7 +80,7 @@ def contents(path, missing=""):
 
 class Shortcut(unittest.TestCase):
     def test_the_signature_is_not_about_to_end(self):
-        with open(os.path.join(HERE, "..", "shortcut", "wa-inbox send.shortcut"), "rb") as f:
+        with open(os.path.join(HERE, "..", "shortcut", "wa-inbox message.shortcut"), "rb") as f:
             data = f.read()
         size = struct.unpack("<I", data[8:12])[0]
         cert = plistlib.loads(data[12:12 + size])["SigningCertificateChain"][0]
@@ -93,7 +93,7 @@ class Scheduled(unittest.TestCase):
 
     def run_job(self, late, shortcut="exit 0", state="waiting"):
         code = contents(SEND)
-        script = code[code.index("const RUN = `") + 13:code.index("`;\n\nfunction schedule")].replace("${SHORTCUT}", "wa-inbox send")
+        script = code[code.index("const RUN = `") + 13:code.index("`;\n\nfunction schedule")].replace("${SHORTCUT}", "wa-inbox message")
         with tempfile.TemporaryDirectory() as home:
             folder, tools = os.path.join(home, "Library/Application Support/wa-inbox/scheduled/abc123"), os.path.join(home, "tools")
             os.makedirs(folder), os.makedirs(tools)
@@ -110,7 +110,7 @@ class Scheduled(unittest.TestCase):
                     subprocess.run(["/bin/sh", os.path.join(folder, "run.sh"), "abc123", str(int(time.time() - late))], env=dict(HOME=home, PATH=tools + ":/usr/bin:/bin"), check=True, capture_output=True)
             log = contents(os.path.join(home, "log"))
             left = json.loads(contents(os.path.join(folder, "job.json"), "{}")).get("state")
-            return log.count("run wa-inbox send"), left, log
+            return log.count("run wa-inbox message"), left, log
 
     def test_sends_once_when_due(self):
         self.assertEqual(self.run_job(5)[:2], (1, None))

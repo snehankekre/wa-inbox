@@ -159,21 +159,40 @@ async function tagged(page, chat, text) {
   }, chat.id));
 }
 
-// A fresh window knows only the last message of each chat. Load a day of this one, for the duplicate check and for edits.
-const loadDay = (page, chat) => page.js(async id => {
-  const c = require('WAWebCollections').Chat.get(id), load = require('WAWebChatLoadMessages').loadEarlierMsgs;
-  for (let i = 0; i < 20; i++) {
+// A fresh window knows only the last message of each chat. Load a day of this one for the duplicate check and for edits,
+// or more to find a message to reply to.
+const loadDays = (page, chat, days = 1) => page.js(async a => {
+  const c = require('WAWebCollections').Chat.get(a.id), load = require('WAWebChatLoadMessages').loadEarlierMsgs;
+  for (let i = 0; i < 20 * a.days; i++) {
     const first = c.msgs.getModelsArray()[0];
-    if (first && first.t < Date.now() / 1000 - 86400) return;
+    if (first && first.t < Date.now() / 1000 - 86400 * a.days) return;
     if (!((await load({ chat: c })) || []).length) return;
   }
-}, chat.id);
+}, { id: chat.id, days });
+
+// The message to reply to, named by some of its words.
+async function quoted(page, chat, words) {
+  await loadDays(page, chat, 7);
+  const q = await page.js(a => {
+    const C = require('WAWebCollections'), plain = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(), want = plain(a.words);
+    const words = m => (m.type === 'chat' ? m.body : m.caption || m.filename) || '';
+    const hits = C.Chat.get(a.id).msgs.getModelsArray().filter(m => plain(words(m)).includes(want)), same = hits.filter(m => plain(words(m)) === want);
+    if (!hits.length) return { problem: 'no message there from the last 7 days contains those words' };
+    if (hits.length > 1 && !same.length) return { problem: `${hits.length} messages there contain those words, so use more of the one you mean` };
+    const m = same.pop() || hits[0], k = C.Contact.get(m.author || m.from);
+    if (!require('WAWebMsgReply').canReplyMsg(m)) return { problem: "WhatsApp doesn't allow replies to that message" };
+    return { id: m.id.id, who: m.id.fromMe ? 'you' : k?.name || k?.pushname || 'someone', said: words(m).slice(0, 80) };
+  }, { id: chat.id, words });
+  if (q.problem) throw new Trouble(`Not sent to ${chat.name}: ${q.problem}.`);
+  return q;
+}
 
 // Send one message or file, and wait for the tick that says WhatsApp has it.
-async function deliver(page, { chat, text, file }, unsure) {
+async function deliver(page, { chat, text, file, reply }, unsure) {
   const [body, tags] = file ? [text, []] : await tagged(page, chat, text);
-  await loadDay(page, chat);
-  const a = { id: chat.id, start: Date.now() / 1000 - 5, text: body, tags, name: path.basename(file || ''), kind: /\.(jpe?g|png)$/i.test(file || '') ? 'image' : file ? 'document' : 'chat' };
+  await loadDays(page, chat);
+  const quote = reply && (await quoted(page, chat, reply));
+  const a = { id: chat.id, quote: quote?.id, start: Date.now() / 1000 - 5, text: body, tags, name: path.basename(file || ''), kind: /\.(jpe?g|png)$/i.test(file || '') ? 'image' : file ? 'document' : 'chat' };
   const problem = await page.js(a => {
     const day = require('WAWebCollections').Chat.get(a.id).msgs.getModelsArray().filter(m => m.id.fromMe && m.t > Date.now() / 1000 - 86400);
     if (day.some(m => m.ack < 1)) return 'an earlier message there still has no tick';
@@ -186,10 +205,11 @@ async function deliver(page, { chat, text, file }, unsure) {
     if (file) await attach(page, a, file);
     else await page.js(async a => {
       const C = require('WAWebCollections'), l = a.tags.map(j => C.Contact.get(j).id);
-      await require('WAWebSendTextMsgChatAction').sendTextMsgToChat(C.Chat.get(a.id), a.text, l.length ? { mentionedJidList: l } : {});
+      const c = C.Chat.get(a.id), q = a.quote && c.msgs.getModelsArray().find(m => m.id.id === a.quote);
+      await require('WAWebSendTextMsgChatAction').sendTextMsgToChat(c, a.text, { ...(l.length && { mentionedJidList: l }), ...(q && { quotedMsg: q }) });
     }, a);
     for (const end = Date.now() + (file ? 120000 : 20000); Date.now() < end; await sleep(500)) {
-      if (await page.js(a => require('WAWebCollections').Chat.get(a.id).msgs.getModelsArray().some(m => m.id.fromMe && !a.before.includes(m.id.id) && m.t >= a.start && m.type === a.kind && m.ack >= 1), a)) return;
+      if (await page.js(a => require('WAWebCollections').Chat.get(a.id).msgs.getModelsArray().some(m => m.id.fromMe && !a.before.includes(m.id.id) && m.t >= a.start && m.type === a.kind && m.ack >= 1), a)) return quote;
     }
   } catch (e) {
     if (e instanceof Trouble) throw e;
@@ -235,7 +255,7 @@ async function attach(page, a, file) {
 
 async function edit(page, chat, old, text) {
   const [body, tags] = await tagged(page, chat, text);
-  await loadDay(page, chat);
+  await loadDays(page, chat);
   const r = await page.js(async a => {
     const C = require('WAWebCollections'), Cap = require('WAWebMsgActionCapability'), words = m => (m.type === 'chat' ? m.body || '' : m.caption || '');
     const m = C.Chat.get(a.id).msgs.getModelsArray().filter(m => m.id.fromMe && words(m).startsWith(a.old)).pop();

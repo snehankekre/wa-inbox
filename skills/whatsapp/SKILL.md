@@ -9,6 +9,7 @@ allowed-tools: Bash(wa-inbox *)
 | Command | Use it for |
 |---|---|
 | `wa-inbox waiting [--since 3d]` | Chats where someone wrote after the user's last message. In groups, only tags of the user and replies to them |
+| `wa-inbox catchup [--since 1d] [--all]` | Everything new in all groups at once. `--all` adds chats with one person |
 | `wa-inbox read "<chat>" [--since 2d] [--last 40]` | One chat, by name, phone number or chat number |
 | `wa-inbox read "<chat>" --mine --last 30` | How the user writes to that person |
 | `wa-inbox search "<words>"` | Messages containing those exact words |
@@ -28,7 +29,7 @@ A reaction the user left on a message doesn't show up, so a chat they answered w
 
 ## What did I miss
 
-Run `read` with `--since` set to the time they mean. If they don't say, use the last 2 days. Lead with anything asked of the user, then decisions and dates, then the rest in a sentence or two. Name who said what. If a message is only `[photo]` or `[voice note]`, say you can't see what is in it.
+For one chat, run `read` with `--since` set to the time they mean, or 2 days if they don't say. For all their groups, run `catchup`, answer group by group, and name the groups where nothing matters. Lead with anything asked of the user, then decisions and dates, then the rest in a sentence or two. Name who said what. If a message is only `[photo]` or `[voice note]`, say you can't see what is in it.
 
 ## Drafting a reply
 

@@ -193,11 +193,18 @@ def ago(text):
     return time.time() - EPOCH - int(m[1]) * {"h": 3600, "d": 86400, "w": 604800}[m[2]]
 
 
-def show(msgs):
+def lines(msgs):
+    out = []
     for m in msgs:
         if m["quote"]:
-            print(f"    (replying to {'me' if m['quote'][0] else 'them'}: {one_line(m['quote'][1] or 'an attachment', 80)})")
-        print(f"  {when(m['ts'])}  {m['who']}: " + m["body"].replace("\n", "\n      "))
+            out.append(f"    (replying to {'me' if m['quote'][0] else 'them'}: {one_line(m['quote'][1] or 'an attachment', 80)})")
+        out.append(f"  {when(m['ts'])}  {m['who']}: " + m["body"].replace("\n", "\n      "))
+    return "\n".join(out)
+
+
+def show(msgs):
+    if msgs:
+        print(lines(msgs))
 
 
 def waiting(wa, since):
@@ -211,6 +218,23 @@ def waiting(wa, since):
         if msgs:
             out.append((c, msgs))
     return sorted(out, key=lambda x: x[1][0]["ts"])
+
+
+def catchup(wa, since, everyone):
+    """Every chat with something new. Long ones are cut to their newest messages until the whole answer is a readable size."""
+    by = {}
+    for m in wa.messages("m.ZMESSAGEDATE > ?", (since,)):
+        if (everyone or m["chat"]["group"]) and not m["chat"]["archived"]:
+            by.setdefault(m["chat"]["id"], []).append(m)
+    found = sorted((msgs for msgs in by.values() if any(not m["mine"] for m in msgs)), key=lambda msgs: -msgs[-1]["ts"])
+    what = "chats" if everyone else "groups"
+    if not found:
+        return f"Nothing new in your {what}."
+    for most in (60, 30, 15, 6):
+        text = "\n".join(f"\n{msgs[0]['chat']['name']} [chat {msgs[0]['chat']['id']}], {len(msgs)} messages" + (f", newest {most}" if len(msgs) > most else "") + "\n" + lines(msgs[-most:]) for msgs in found)
+        if len(text) < 80000:
+            break
+    return NOTICE + f"{len(found)} {what} with something new, latest first\n{text}"
 
 
 def watch(every, groups):
@@ -259,6 +283,9 @@ def main(argv=None):
     sub.add_parser("check", help="see if everything is set up")
     s = sub.add_parser("waiting", help="chats where someone is waiting on your reply")
     s.add_argument("--since", type=ago, default="7d", help="how far back to look: 6h, 2d, 1w (default 7d)")
+    s = sub.add_parser("catchup", help="everything new in your groups")
+    s.add_argument("--since", type=ago, default="1d", help="6h, 2d, 1w (default 1d)")
+    s.add_argument("--all", action="store_true", help="chats with one person as well")
     s = sub.add_parser("chats", help="recent chats, or the ones matching a name")
     s.add_argument("name", nargs="?", default="")
     s = sub.add_parser("read", help="read one chat")
@@ -288,6 +315,8 @@ def main(argv=None):
     elif a.cmd == "chats":
         for c in [c for c in wa.chats.values() if a.name.lower() in c["name"].lower()][:40]:
             print(f"{c['id']:>5}  {when(c['last'])}  {c['name']}" + (" (group)" if c["group"] else "") + (f"  {c['unread']} unread" if c["unread"] > 0 else ""))
+    elif a.cmd == "catchup":
+        print(catchup(wa, a.since, a.all))
     elif a.cmd == "waiting":
         found = waiting(wa, a.since)
         print(NOTICE + f"{len(found)} chats, longest wait first" if found else "Nobody is waiting on you.")

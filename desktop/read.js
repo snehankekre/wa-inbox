@@ -122,7 +122,7 @@ class WhatsApp {
       let body = clean(raw).replace(/@(\d{8,})/g, (_, n) => '@' + (this.me.includes(n) ? 'me' : this.person(n) || n));
       if (r.kind) body = `[${TYPES[r.kind] || `type ${r.kind}`}] ${body}`.trim();
       const toMe = !r.mine && (!chat.group || !!replying?.mine || this.me.some(i => raw.includes('@' + i)));
-      return { chat, ts: r.ts || 0, who, body, quote: replying, toMe };
+      return { chat, ts: r.ts || 0, mine: !!r.mine, who, body, quote: replying, toMe };
     });
   }
 
@@ -167,6 +167,21 @@ function waiting(since = '7d') {
   return found.length ? `${NOTICE}${found.length} chats, longest wait first\n${found.join('\n')}` : 'Nobody is waiting on you.';
 }
 
+// Every chat with something new. Long ones are cut to their newest messages until the whole answer is a readable size.
+function catchup(since = '1d', all = false) {
+  const wa = new WhatsApp(), by = new Map();
+  for (const m of wa.messages(`m.ZMESSAGEDATE > ${ago(since)}`)) if ((all || m.chat.group) && !m.chat.archived) by.set(m.chat, [...(by.get(m.chat) || []), m]);
+  const found = [...by].filter(([, msgs]) => msgs.some(m => !m.mine)).sort((a, b) => b[1].at(-1).ts - a[1].at(-1).ts);
+  const what = all ? 'chats' : 'groups';
+  if (!found.length) return `Nothing new in your ${what}.`;
+  let text;
+  for (const most of [60, 30, 15, 6]) {
+    text = found.map(([c, msgs]) => `\n${c.name} [chat ${c.id}], ${msgs.length} messages${msgs.length > most ? `, newest ${most}` : ''}\n${show(msgs.slice(-most))}`).join('\n');
+    if (text.length < 80000) break;
+  }
+  return `${NOTICE}${found.length} ${what} with something new, latest first\n${text}`;
+}
+
 function read(name, { since, last = 40, mine } = {}) {
   const wa = new WhatsApp(), c = wa.find(name);
   const msgs = wa.messages(`m.ZCHATSESSION = ${c.id} and m.ZMESSAGEDATE > ${since ? ago(since) : 0}${mine ? ' and m.ZISFROMME = 1' : ''}`, since ? 0 : last);
@@ -196,4 +211,4 @@ function check() {
   return `Working. ${wa.chats.size} chats, newest message ${last ? when(last) : 'none'}.` + (wa.me.length ? '' : "\nI couldn't tell which number is yours, so tags in groups won't be noticed. Replies to you still will.");
 }
 
-module.exports = { Trouble, WhatsApp, query, quote, now, waiting, read, search, chats, hide, check };
+module.exports = { Trouble, WhatsApp, query, quote, now, waiting, catchup, read, search, chats, hide, check };

@@ -68,6 +68,29 @@ class Inbox(unittest.TestCase):
         self.assertIn("(replying to me: my plan)", out)
         self.assertNotIn("lunch", out)
 
+    def test_catchup_covers_groups_with_something_new(self):
+        self.say(3, "lunch?", ago=400, member=1)
+        self.say(3, "sure", mine=1, ago=300)
+        self.say(1, "just us")
+        out = self.run_it("catchup")
+        self.assertIn("1 groups with something new", out)
+        self.assertIn("Bob: lunch?", out)
+        self.assertIn("Me: sure", out)
+        self.assertNotIn("just us", out)
+        self.assertIn("Ann: just us", self.run_it("catchup", "--all"))
+
+    def test_catchup_cuts_long_groups(self):
+        for i in range(70):
+            self.say(3, f"line {i} " + "x" * 1500, ago=3600 - i, member=1)
+        out = self.run_it("catchup")
+        self.assertIn("70 messages, newest 30", out)
+        self.assertIn("line 69 ", out)
+        self.assertNotIn("line 39 ", out)
+
+    def test_catchup_with_nothing_new(self):
+        self.say(3, "talking to myself", mine=1)
+        self.assertIn("Nothing new in your groups", self.run_it("catchup"))
+
     def test_waiting_skips_archived_old_and_system(self):
         self.say(5, "archived")
         self.say(1, "ancient", ago=30 * 86400)

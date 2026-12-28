@@ -1,7 +1,7 @@
 {
   "name": "wa-inbox",
   "displayName": "WhatsApp Inbox",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Ask Claude who is waiting on you in WhatsApp for Mac, what you missed in a group, and to draft, send or schedule a reply that sounds like you.",
   "author": {
     "name": "Snehan Kekre",

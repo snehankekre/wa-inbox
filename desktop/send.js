@@ -1,5 +1,6 @@
-// The Claude app's version of bin/wa-send: a text to one person goes through the WhatsApp Mac app, with a shortcut that
-// uses Siri's "send message" action. Everything else goes through WhatsApp Web, in web.js.
+// The Claude app's version of bin/wa-send: a text goes through the WhatsApp Mac app, with a shortcut that uses Siri's
+// "send message" action. Files, tags, replies, edits and the About
+// line go through WhatsApp Web, in web.js.
 const { spawn, spawnSync } = require('node:child_process');
 const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
@@ -10,7 +11,9 @@ const web = require('./web.js');
 
 const { Trouble } = read, { HOME, Unsure, sleep } = web;
 const JOBS = path.join(HOME, 'scheduled'), UNSURE = path.join(HOME, 'unsure.json'), AGENTS = path.join(os.homedir(), 'Library/LaunchAgents');
-const SHORTCUT = 'wa-inbox send';
+const SHORTCUT = 'wa-inbox message';
+const address = chat => (chat.group ? chat.id : `+${chat.phone}`); // what the shortcut takes
+const hasTag = text => /(^|[\s(])@\p{L}/u.test(text);
 const command = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8' });
 const label = id => `com.wa-inbox.${id}`;
 
@@ -65,7 +68,7 @@ async function deliverText(chat, text) {
   command('/usr/bin/open', ['-gja', 'WhatsApp']);
   fs.mkdirSync(HOME, { recursive: true, mode: 0o700 });
   const input = path.join(HOME, `input-${randomUUID()}.json`);
-  fs.writeFileSync(input, JSON.stringify({ to: `+${chat.phone}`, text }), { mode: 0o600 });
+  fs.writeFileSync(input, JSON.stringify({ to: address(chat), text }), { mode: 0o600 });
   const r = await new Promise(done => {
     let err = '';
     const p = spawn('/usr/bin/shortcuts', ['run', SHORTCUT, '--input-path', input], { stdio: ['ignore', 'ignore', 'pipe'], timeout: 90000 });
@@ -84,29 +87,30 @@ async function deliverText(chat, text) {
   throw new Unsure(`The message to ${chat.name} isn't in that chat as sent. It may still arrive. Look at the chat before trying again.`);
 }
 
-async function message({ chat: want, text = '', file, at, checked }) {
+async function message({ chat: want, text = '', file, at, checked, reply_to: reply }) {
   text = text.trim();
   if (file) {
     file = path.resolve(file.replace(/^~(?=\/)/, os.homedir()));
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw new Trouble(`There is no file at ${file}`);
   } else if (!text) throw new Trouble('There is nothing to send.');
+  if (file && reply) throw new Trouble('A file can\'t be sent as a reply. Send the text as the reply, and the file after it.');
   const time = at && due(at);
-  if (!file) {
+  if (!file && !reply) {
     const chat = pick([...new read.WhatsApp().chats.values()].map(c => ({ id: c.jid, pk: c.id, name: c.name, phone: c.phone, group: c.group })), want);
-    if (chat.phone && !chat.group) {
+    if (chat.group ? !hasTag(text) : chat.phone) {
       if (!hasShortcut()) { addShortcut(); throw new Trouble(`Nothing was sent yet. ${ADD} Then ask me to send it again.`); }
       ready(chat, checked);
       if (time) { notRepeated(chat, text); return schedule(chat, text, time); }
       await deliverText(chat, text);
-      return `Sent to ${chat.name} (+${chat.phone}).`;
+      return `Sent to ${chat.name}${chat.phone ? ` (+${chat.phone})` : ''}.`;
     }
   }
-  if (time) throw new Trouble('In the Claude app, only a text to one person can be scheduled. Files and group messages can be sent now, or scheduled from Claude Code.');
+  if (time) throw new Trouble('In the Claude app, only plain texts can be scheduled. Files, replies and tagged messages can be sent now, or scheduled from Claude Code.');
   return web.whatsapp(async page => {
     const chat = await web.find(page, want, pick);
     ready(chat, checked);
-    await web.deliver(page, { chat, text, file }, unsure);
-    return `Sent to ${chat.name}${chat.phone ? ` (+${chat.phone})` : ''}.`;
+    const quote = await web.deliver(page, { chat, text, file, reply }, unsure);
+    return `Sent to ${chat.name}${chat.phone ? ` (+${chat.phone})` : ''}${quote ? `, as a reply to ${quote.who}: ${quote.said}` : ''}.`;
   });
 }
 
@@ -154,7 +158,7 @@ function schedule(chat, text, time) {
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
   const write = (name, data) => fs.writeFileSync(path.join(folder, name), data, { mode: 0o600 });
   write('job.json', JSON.stringify({ what: 'message', app: true, chat, text, id, at, state: 'waiting' })); // the same shape bin/wa-send uses
-  write('input.json', JSON.stringify({ to: `+${chat.phone}`, text }));
+  write('input.json', JSON.stringify({ to: address(chat), text }));
   write('run.sh', RUN);
   write('agent.json', JSON.stringify({ Label: label(id), RunAtLoad: true, ProgramArguments: ['/bin/sh', path.join(folder, 'run.sh'), id, String(time / 1000)],
     StartCalendarInterval: { Month: time.getMonth() + 1, Day: time.getDate(), Hour: time.getHours(), Minute: time.getMinutes() } }));

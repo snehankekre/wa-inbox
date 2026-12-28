@@ -139,7 +139,9 @@ class MacApp(Home):
         if args[:2] == ["shortcuts", "run"]:
             self.runs += 1
             with open(args[-1]) as f:
-                self.db.execute("insert into ZWAMESSAGE values (null, ?, ?, 1, 0, ?, 1)", (self.lands_in, time.time() - 978307200, json.load(f)["text"]))
+                job = json.load(f)
+            self.sent_to = job["to"]
+            self.db.execute("insert into ZWAMESSAGE values (null, ?, ?, 1, 0, ?, 1)", (self.lands_in, time.time() - 978307200, job["text"]))
             self.db.commit()
         return subprocess.CompletedProcess(args, self.code, "", "boom")
 
@@ -150,7 +152,12 @@ class MacApp(Home):
         self.send()
         with self.assertRaises(wa.Trouble):
             self.send()
+        self.assertEqual(self.sent_to, "+15550000002")
         self.assertEqual((self.runs, [f for f in os.listdir(self.home) if f.startswith("input-")]), (1, []))
+
+    def test_a_group_is_addressed_by_its_id(self):
+        wa.deliver_app(dict(chat=dict(id="9@g.us", name="Team", phone="", group=True, pk=7), text="hi all"))
+        self.assertEqual(self.sent_to, "9@g.us")
 
     def test_the_wrong_chat_or_an_error_is_never_called_sent(self):
         self.lands_in = 8

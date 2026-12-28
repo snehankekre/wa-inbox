@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Send, edit, tag and schedule WhatsApp messages from your account, one chat at a time.
 
-A text to one person goes through the WhatsApp Mac app, with a shortcut that uses Siri's "send message" action. That
-action can't do files, tags, edits or the About line, so those use WhatsApp Web in a Chrome window with a separate profile,
+A text goes through the WhatsApp Mac app, with a shortcut that uses Siri's "send message" action. That action can't do
+files, tags, replies to one message, edits or the About line, so those use WhatsApp Web in a Chrome window with a separate profile,
 linked to your phone. Chrome opens for each command and closes after it, so its debugging port, which gives full control of
 your WhatsApp to any program on this Mac, is only open while a command runs.
 """
@@ -12,7 +12,7 @@ HOME = os.path.expanduser("~/Library/Application Support/wa-inbox")
 JOBS, PROFILE, UNSURE = (os.path.join(HOME, x) for x in ("scheduled", "chrome", "unsure.json"))
 AGENTS = os.path.expanduser("~/Library/LaunchAgents")
 BROWSERS = ("Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium")
-SHORTCUT = "wa-inbox send"
+SHORTCUT = "wa-inbox message"
 LATE = 60 * 60  # a scheduled message this many seconds late is not sent
 
 
@@ -46,12 +46,12 @@ def add_shortcut():
         raise Trouble("macOS couldn't open the shortcut. Check that Apple's Shortcuts app is on this Mac.")
 
 
-def app_chat(want):
-    """The chat as the Mac app knows it, or None if the app can't send there."""
+def app_chat(want, text):
+    """The chat as the Mac app knows it, or None if this needs WhatsApp Web."""
     wa = reader().WhatsApp()
     chat = pick([dict(id=c["jid"], pk=c["id"], name=c["name"], phone=c["phone"], group=c["group"]) for c in wa.chats.values()], want)
     wa.db.close()
-    return chat if chat["phone"] and not chat["group"] else None
+    return chat if (not re.search(r"(^|[\s(])@[^\W\d_]", text) if chat["group"] else chat["phone"]) else None
 
 
 def deliver_app(job, check=True):
@@ -68,7 +68,7 @@ def deliver_app(job, check=True):
     path = os.path.join(HOME, f"input-{uuid.uuid4().hex}.json")
     try:
         with open(os.open(path, os.O_WRONLY | os.O_CREAT, 0o600), "w", encoding="utf-8") as f:
-            json.dump({"to": "+" + chat["phone"], "text": text}, f)
+            json.dump({"to": chat["id"] if chat["group"] else "+" + chat["phone"], "text": text}, f)
         r = subprocess.run(["shortcuts", "run", SHORTCUT, "--input-path", path], capture_output=True, text=True, timeout=90)
     except subprocess.TimeoutExpired:
         unsure(chat["id"], chat["name"])
@@ -334,14 +334,32 @@ def ready(chat, checked):
 MINE = "const C = require('WAWebCollections'), mine = C.Chat.get(a.id).msgs.getModelsArray().filter(m => m.id.fromMe);"
 
 
-def load_day(page, chat):
-    """A fresh window knows only the last message of each chat. Load a day of this one, for the duplicate check and for edits."""
-    page.js("""async id => { const chat = require('WAWebCollections').Chat.get(id), load = require('WAWebChatLoadMessages').loadEarlierMsgs;
-      for (let i = 0; i < 20; i++) {
+def load_days(page, chat, days=1):
+    """A fresh window knows only the last message of each chat. Load a day of this one for the duplicate check and for
+    edits, or more to find a message to reply to."""
+    page.js("""async a => { const chat = require('WAWebCollections').Chat.get(a.id), load = require('WAWebChatLoadMessages').loadEarlierMsgs;
+      for (let i = 0; i < 20 * a.days; i++) {
         const first = chat.msgs.getModelsArray()[0];
-        if (first && first.t < Date.now() / 1000 - 86400) return;
+        if (first && first.t < Date.now() / 1000 - 86400 * a.days) return;
         if (!((await load({ chat })) || []).length) return;
-      } }""", chat["id"])
+      } }""", dict(id=chat["id"], days=days))
+
+
+def quoted(page, chat, words):
+    """The message to reply to, named by some of its words."""
+    load_days(page, chat, 7)
+    q = page.js(r"""a => {
+    const C = require('WAWebCollections'), plain = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(), want = plain(a.words);
+    const words = m => (m.type === 'chat' ? m.body : m.caption || m.filename) || '';
+    const hits = C.Chat.get(a.id).msgs.getModelsArray().filter(m => plain(words(m)).includes(want)), same = hits.filter(m => plain(words(m)) === want);
+    if (!hits.length) return { problem: 'no message there from the last 7 days contains those words' };
+    if (hits.length > 1 && !same.length) return { problem: `${hits.length} messages there contain those words, so use more of the one you mean` };
+    const m = same.pop() || hits[0], k = C.Contact.get(m.author || m.from);
+    if (!require('WAWebMsgReply').canReplyMsg(m)) return { problem: "WhatsApp doesn't allow replies to that message" };
+    return { id: m.id.id, who: m.id.fromMe ? 'you' : k?.name || k?.pushname || 'someone', said: words(m).slice(0, 80) }; }""", dict(id=chat["id"], words=words))
+    if q.get("problem"):
+        raise Trouble(f"Not sent to {chat['name']}: {q['problem']}.")
+    return q
 
 
 def deliver(page, job):
@@ -349,8 +367,9 @@ def deliver(page, job):
     chat, text, path = job["chat"], job["text"], job.get("file")
     body, ids = (text, []) if path else tagged(page, chat, text)
     photo = bool(path) and bool(re.search(r"\.(jpe?g|png)$", path, re.I))
-    load_day(page, chat)
-    a = dict(id=chat["id"], start=time.time() - 5, text=body, tags=ids, name=os.path.basename(path or ""), kind="image" if photo else "document" if path else "chat")
+    load_days(page, chat)
+    quote = quoted(page, chat, job["reply"]) if job.get("reply") else None
+    a = dict(id=chat["id"], quote=quote and quote["id"], start=time.time() - 5, text=body, tags=ids, name=os.path.basename(path or ""), kind="image" if photo else "document" if path else "chat")
     problem = page.js("a => {" + MINE + """
       const day = mine.filter(m => m.t > Date.now() / 1000 - 86400);
       if (day.some(m => m.ack < 1)) return 'an earlier message there still has no tick';
@@ -365,11 +384,12 @@ def deliver(page, job):
             attach(page, a, path)
         else:
             page.js("""async a => { const C = require('WAWebCollections'), l = a.tags.map(j => C.Contact.get(j).id);
-              await require('WAWebSendTextMsgChatAction').sendTextMsgToChat(C.Chat.get(a.id), a.text, l.length ? { mentionedJidList: l } : {}); }""", a)
+              const c = C.Chat.get(a.id), q = a.quote && c.msgs.getModelsArray().find(m => m.id.id === a.quote);
+              await require('WAWebSendTextMsgChatAction').sendTextMsgToChat(c, a.text, { ...(l.length && { mentionedJidList: l }), ...(q && { quotedMsg: q }) }); }""", a)
         end = time.time() + (120 if path else 20)
         while time.time() < end:
             if page.js("a => {" + MINE + " return mine.some(m => !a.before.includes(m.id.id) && m.t >= a.start && m.type === a.kind && m.ack >= 1); }", a):
-                return
+                return quote
             time.sleep(0.5)
     except (RuntimeError, OSError) as e:
         unsure(chat["id"], chat["name"])
@@ -423,7 +443,7 @@ def attach(page, a, path):
 
 def edit(page, chat, old, text):
     body, ids = tagged(page, chat, text)
-    load_day(page, chat)
+    load_days(page, chat)
     r = page.js("async a => {" + MINE + """
       const Cap = require('WAWebMsgActionCapability'), words = m => m.type === 'chat' ? m.body || '' : m.caption || '';
       const m = mine.filter(m => words(m).startsWith(a.old)).pop();
@@ -555,11 +575,12 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="wa-send", description="Send WhatsApp messages from your account, one chat at a time.")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("connect", help="set up sending, once")
-    s.add_argument("--chrome", action="store_true", help="link WhatsApp Web in Chrome, for files, groups, edits and the About line")
+    s.add_argument("--chrome", action="store_true", help="link WhatsApp Web in Chrome, for files, tags, replies, edits and the About line")
     s = sub.add_parser("message", help="send a message or a file to one chat")
     s.add_argument("chat", help="the chat's full name, or its phone number")
     s.add_argument("--text", default="", help="the message, or the file's caption. In a group, @Name tags that person")
     s.add_argument("--file", help="a photo or document to send")
+    s.add_argument("--reply-to", help="answer one message from the last 7 days: enough of its words to tell it from the others")
     s.add_argument("--at", type=due, help="send it later: 'YYYY-MM-DD HH:MM'")
     s.add_argument("--checked", action="store_true", help="you looked at the chat after a send that wasn't confirmed")
     s = sub.add_parser("edit", help="change a message you sent in the last 15 minutes")
@@ -596,14 +617,16 @@ def main(argv=None):
                 raise Trouble(f"There is no file at {a.file}")
         elif not a.text:
             raise Trouble("There is nothing to send. Use --text or --file.")
+        if a.file and a.reply_to:
+            raise Trouble("A file can't be sent as a reply. Send the text as the reply, and the file after it.")
     if a.cmd == "connect" and not a.chrome:
         if has_shortcut():
             return print("Ready to send texts through the WhatsApp Mac app.")
         add_shortcut()
         return print("A Shortcuts window is open. Click Add Shortcut. The first time you send, macOS asks for permission: choose Always Allow.")
-    if a.cmd == "message" and not a.file and has_shortcut():
+    if a.cmd == "message" and not a.file and not a.reply_to and has_shortcut():
         try:
-            chat = app_chat(a.chat)
+            chat = app_chat(a.chat, a.text)
         except Trouble:
             raise
         except Exception as e:  # the reader's own Trouble: no access to the database
@@ -614,7 +637,7 @@ def main(argv=None):
             if a.at:
                 return schedule(job, a.at)
             deliver_app(job)
-            return print(f"Sent to {chat['name']} (+{chat['phone']}).")
+            return print(f"Sent to {chat['name']}" + (f" (+{chat['phone']})" if chat["phone"] else "") + ".")
     with whatsapp(link=a.cmd == "connect") as page:
         if a.cmd == "connect":
             return print("Linked. Chrome will open for a few seconds when a send needs it.")
@@ -628,13 +651,13 @@ def main(argv=None):
         if a.cmd == "edit":
             return edit(page, chat, a.old, a.text)
         ready(chat, a.checked)
-        job = dict(what="message", chat=chat, text=a.text, file=a.file)
+        job = dict(what="message", chat=chat, text=a.text, file=a.file, reply=a.reply_to)
         if a.at:
             if not a.file:
                 tagged(page, chat, a.text)  # a wrong tag should fail now, while someone can fix it
             return schedule(job, a.at)
-        deliver(page, job)
-        print(f"Sent to {chat['name']}" + (f" (+{chat['phone']})" if chat["phone"] else "") + ".")
+        quote = deliver(page, job)
+        print(f"Sent to {chat['name']}" + (f" (+{chat['phone']})" if chat["phone"] else "") + (f", as a reply to {quote['who']}: {quote['said']}" if quote else "") + ".")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ say so.
 
 ```
 > who am I keeping waiting on WhatsApp?
-> what did I miss in the wedding group since Friday?
+> what did I miss in my groups today?
 > draft a reply to Ann, then send it tomorrow at 9
 > watch WhatsApp while I work
 ```
@@ -43,11 +43,11 @@ macOS guards WhatsApp's folder. If the first try fails, the message names the ap
 under System Settings > Privacy & Security > Full Disk Access. In Claude Code, macOS may also
 offer to install the command line developer tools. Accept, because Python comes with them.
 
-To send texts, ask Claude to set up sending. It opens a shortcut called "wa-inbox send" for
-you to add, and macOS asks for permission on the first send. Choose Always Allow.
+To send texts, ask Claude to set up sending. It opens a shortcut called "wa-inbox message"
+for you to add, and macOS asks for permission on the first send. Choose Always Allow.
 
-The Mac app's send action only takes text for one person. For files, groups, tags, edits, and
-the About line you also need Google Chrome, Edge, or Brave. Claude opens WhatsApp Web there
+The Mac app's send action only takes plain text. For files, tags, replies to one message, edits,
+and the About line you also need Google Chrome, Edge, or Brave. Claude opens WhatsApp Web there
 and you scan a code with your phone, which adds one linked device to your account.
 
 ## What it does
@@ -55,12 +55,13 @@ and you scan a code with your phone, which adds one linked device to your accoun
 | Ask for | What happens |
 |---|---|
 | Who is waiting | Lists chats where the other person wrote last. In groups it counts only messages that tag you or reply to you |
-| What you missed | Reads one chat back to the day you name |
+| What you missed | Reads one chat back to the day you name, or everything new in all your groups at once |
 | A draft | Reads the chat and your past messages in it, and matches your language, length, and greeting |
 | A watch | Reports new messages for you until the session ends. Claude Code only |
 | Sending | One message, photo, or document to one chat. `@Name` tags people in a group |
+| Replying | Quotes one message from the last 7 days, which you name by some of its words |
 | Editing | Changes a message within about 15 minutes of sending it, which is WhatsApp's limit |
-| Scheduling | Sends at a set time, if the Mac is on and awake. A message more than an hour late is dropped, and you get a notification. The Claude app can schedule only texts to one person |
+| Scheduling | Sends at a set time, if the Mac is on and awake. A message more than an hour late is dropped, and you get a notification. The Claude app can schedule only plain texts |
 | Your About line | Changes it, and clears its emoji and expiry |
 | Hiding a chat | Keeps it out of every answer |
 
@@ -101,7 +102,7 @@ The next time you send something, choose the option not to ask again.
   as waiting.
 - It only sends to chats you already have, one at a time. It isn't made for bulk or
   automatic messaging.
-- I tested version 0.4.1 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
+- I tested version 0.5.0 on macOS 15.7 with WhatsApp 27.1.19, in December 2026.
 - This project has no connection to WhatsApp or Meta.
 
 I wrote up the database it reads in
@@ -116,7 +117,8 @@ In the Claude app, open Settings > Extensions and uninstall it. In Claude Code, 
 rm -r ~/Library/"Application Support"/wa-inbox ~/.config/wa-inbox
 ```
 
-Cancel scheduled messages first by asking Claude, and delete "wa-inbox send" in the
+Cancel scheduled messages first by asking Claude, and delete "wa-inbox message" in
+the
 Shortcuts app. If you linked Chrome, sign it out on your phone under Settings > Linked
 devices.
 
